@@ -87,6 +87,7 @@ static void attach_surface(void)
 
 static SDL_AudioStream *g_astream;
 static int g_ach = 2;
+static pthread_mutex_t g_audio_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
@@ -110,16 +111,25 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
     return true;
 }
 
-/* ---- audio: WASAPI emulation (runtime/src/wasapi.c) plays through an SDL audio stream ---- */
+/* ---- audio: WASAPI emulation (runtime/src/wasapi.c) plays through a single shared SDL audio stream ---- */
 int w64_audio_sink_open(int rate, int channels)
 {
+    pthread_mutex_lock(&g_audio_mu);
+    if (g_astream) {
+        pthread_mutex_unlock(&g_audio_mu);
+        return 0;
+    }
     /* Disable AAudio ultra-low-latency (2-4 ms callbacks) so 3D rendering / GC / worker bursts
      * never cause AAudio hardware underruns, and align device period with FMOD's 1024-frame mix. */
     SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "0");
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
     SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, rate };
     g_astream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-    if (!g_astream) { w64_log("[android] audio: %s", SDL_GetError()); return -1; }
+    if (!g_astream) {
+        w64_log("[android] audio: %s", SDL_GetError());
+        pthread_mutex_unlock(&g_audio_mu);
+        return -1;
+    }
     g_ach = channels;
     SDL_AudioSpec dev_spec = { 0 };
     int dev_frames = 0;
@@ -129,6 +139,7 @@ int w64_audio_sink_open(int rate, int channels)
             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
             dev_spec.freq, dev_spec.channels, dev_frames, rate, channels);
     SDL_ResumeAudioStreamDevice(g_astream);
+    pthread_mutex_unlock(&g_audio_mu);
     return 0;
 }
 void w64_audio_sink_write(const float *frames, int n) { if (g_astream) SDL_PutAudioStreamData(g_astream, frames, n * g_ach * (int)sizeof(float)); }
