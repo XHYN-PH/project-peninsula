@@ -11,6 +11,7 @@
 #include <setjmp.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -724,6 +725,8 @@ typedef struct {
     int exited; uint32_t code;   /* thread */
     pthread_t th;
     uint64_t tid;                /* thread: guest thread id */
+    pid_t linux_tid;             /* thread: Linux kernel TID for setpriority */
+    int want_nice, has_nice;     /* thread: requested nice value from SetThreadPriority */
     int start_hold;              /* thread: CREATE_SUSPENDED count not yet resumed */
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -1086,13 +1089,20 @@ static void fls_run_callbacks(CPU *c)
 static void *thread_main(void *arg)
 {
     thr_t *t = arg;
+    pid_t ktid = (pid_t)syscall(SYS_gettid);
     pthread_mutex_lock(&t->obj->mu);
+    t->obj->linux_tid = ktid;
+    int apply_nice = t->obj->has_nice;
+    int nice_val = t->obj->want_nice;
     while (t->obj->start_hold > 0) {
         t->obj->waiters++;
         pthread_cond_wait(&t->obj->cv, &t->obj->mu);   /* CREATE_SUSPENDED */
         t->obj->waiters--;
+        apply_nice = t->obj->has_nice;
+        nice_val = t->obj->want_nice;
     }
     pthread_mutex_unlock(&t->obj->mu);
+    if (apply_nice) setpriority(PRIO_PROCESS, 0, nice_val);
     t_thr = t;
     w64_preset_tid = t->tid;
     CPU *c = w64_cpu();          /* guest stack, TEB, TLS, DLL_THREAD_ATTACH callbacks */
@@ -1339,7 +1349,33 @@ static void GetCurrentThread_(CPU *c) { RET((uint64_t)-2); }
 static void GetCurrentThreadId_(CPU *c) { RET((uint32_t)w64_thread_id()); }
 static void GetCurrentProcess_(CPU *c) { RET((uint64_t)-1); }
 static void GetCurrentProcessId_(CPU *c) { RET(0x100); }
-static void SetThreadPriority_(CPU *c) { RET(1); }
+static int win_prio_to_nice(int p)
+{
+    if (p >= 15) return -16; /* THREAD_PRIORITY_TIME_CRITICAL (FMOD audio) */
+    if (p >= 2)  return -10; /* THREAD_PRIORITY_HIGHEST */
+    if (p >= 1)  return -6;  /* THREAD_PRIORITY_ABOVE_NORMAL */
+    if (p == 0)  return 0;   /* THREAD_PRIORITY_NORMAL */
+    if (p >= -1) return 4;   /* THREAD_PRIORITY_BELOW_NORMAL */
+    return 10;               /* THREAD_PRIORITY_LOWEST / IDLE */
+}
+static void SetThreadPriority_(CPU *c)
+{
+    uint64_t h = A(0);
+    int nice_val = win_prio_to_nice(AI(1));
+    if (h == (uint64_t)-2) {
+        setpriority(PRIO_PROCESS, 0, nice_val);
+        RET(1);
+    }
+    wobj_t *o = wobj(h);
+    if (!o || o->kind != H_THREAD) RET(0);
+    pthread_mutex_lock(&o->mu);
+    o->want_nice = nice_val;
+    o->has_nice = 1;
+    pid_t ktid = o->linux_tid;
+    pthread_mutex_unlock(&o->mu);
+    if (ktid > 0) setpriority(PRIO_PROCESS, (id_t)ktid, nice_val);
+    RET(1);
+}
 static void Sleep_(CPU *c)
 {
     uint32_t ms = AU(0);
@@ -1458,6 +1494,7 @@ typedef struct {
 static void *wtimer_main(void *arg)
 {
     wtim_t *t = arg;
+    setpriority(PRIO_PROCESS, 0, -12); /* high-priority periodic timers (e.g. FMOD 10 ms WASAPI tick) */
     pthread_mutex_lock(&t->mu);
     for (;;) {
         while (!t->armed) pthread_cond_wait(&t->cv, &t->mu);
@@ -1467,11 +1504,16 @@ static void *wtimer_main(void *arg)
             struct timespec ts = { (time_t)(due / 1000000000ull), (long)(due % 1000000000ull) };
             pthread_cond_timedwait(&t->cv, &t->mu, &ts);
             if (!t->armed || t->due_ns != due) continue;
-            if (w64_now_ns() < due) continue;
+            now = w64_now_ns();
+            if (now < due) continue;
         }
         uint32_t period = t->period;
-        if (period) t->due_ns = due + (uint64_t)period * 1000000ull;
-        else t->armed = 0;
+        if (period) {
+            uint64_t pns = (uint64_t)period * 1000000ull;
+            uint64_t next_due = due + pns;
+            if (next_due < now) next_due = now + pns; /* avoid catch-up spin bursts after pauses */
+            t->due_ns = next_due;
+        } else t->armed = 0;
         uint64_t h = t->h;
         pthread_mutex_unlock(&t->mu);
         wobj_t *o = wobj(h);

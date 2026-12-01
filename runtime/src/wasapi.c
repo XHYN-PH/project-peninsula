@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #include "w64.h"
 #include <pthread.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -226,9 +227,11 @@ static void Initialize_(CPU *c)               /* (this, mode, flags, hnsBuffer, 
         RET(AUDCLNT_E_UNSUPPORTED_FORMAT);
     }
     int64_t hns = (int64_t)A(3);
-    uint32_t period = RATE / 100;                                   /* 10 ms */
+    uint32_t period = RATE / 100;                                   /* 10 ms = 480 frames */
     uint32_t frames = (uint32_t)(hns > 0 ? hns * RATE / 10000000 : 0);
-    if (frames < period * 2) frames = period * 2;
+    /* Give FMOD polling mode generous headroom (80 ms = 3840 frames <= 4096 FMOD ring) so
+     * mobile scheduler jitter never starves the WASAPI ring buffer. */
+    if (frames < period * 8) frames = period * 8;
     if (frames > RATE) frames = RATE;
     cl->fmt_ch = ch; cl->fmt_bits = bits; cl->fmt_float = fl;
     cl->frame_bytes = ch * bits / 8;
@@ -346,49 +349,97 @@ static void GetMasterVolume_(CPU *c) { client_t *cl = ((sub_t *)AP(0))->cl; floa
 static void SetMute_(CPU *c) { RET(S_OK_); }
 static void GetMute_(CPU *c) { wr32(A(1), 0); RET(S_OK_); }
 
-/* ---- the pump: one period every 10 ms to the sink, then the client's event ---- */
+/* ---- the pump: smoothly bridges FMOD's WASAPI ring into the platform sink ---- */
 static void *pump_thread(void *arg)
 {
     client_t *cl = arg;
+    setpriority(PRIO_PROCESS, 0, -16); /* ANDROID_PRIORITY_AUDIO */
     int have_sink = w64_audio_sink_open(RATE, CH) == 0;
-    w64_log("[wasapi] output %s", have_sink ? "to the platform sink" : "discarded (no sink)");
-    float *out = malloc(sizeof(float) * CH * cl->period_frames);
+    w64_log("[wasapi] output %s (buf=%u frames)", have_sink ? "to the platform sink" : "discarded (no sink)", cl->buf_frames);
+    uint32_t out_cap = cl->buf_frames > cl->period_frames ? cl->buf_frames : cl->period_frames;
+    float *out = malloc(sizeof(float) * CH * out_cap);
+    const uint32_t tick_ns = have_sink ? 5000000u : 10000000u;     /* 5 ms on Android, 10 ms headless */
+    const int max_queued = (int)(cl->period_frames * 12);          /* 120 ms target ceiling in SDL3 */
+    const int low_queued = (int)(cl->period_frames * 2);           /* 20 ms low-water telemetry */
     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
+    float peak = 0;
+    unsigned ticks = 0, starved = 0, sink_low = 0;
+    int min_q = 1000000, max_q = 0;
     for (;;) {
-        next.tv_nsec += 10000000;
-        if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
-        /* with a sink, keep ~40 ms queued there instead of following the clock blindly */
-        if (have_sink && w64_audio_sink_queued() > (int)(cl->period_frames * 4)) {
-            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
-            continue;
+        struct timespec now_ts; clock_gettime(CLOCK_MONOTONIC, &now_ts);
+        int64_t now_ns = (int64_t)now_ts.tv_sec * 1000000000ll + now_ts.tv_nsec;
+        int64_t next_ns = (int64_t)next.tv_sec * 1000000000ll + next.tv_nsec;
+        /* Never accumulate lag across GC/load/background pauses (prevents burst-drain silence!) */
+        if (now_ns > next_ns + 20000000ll) {
+            next = now_ts;
         }
-        uint32_t n = cl->period_frames;
-        pthread_mutex_lock(&cl->mu);
-        uint32_t take = cl->started ? (cl->fill < n ? cl->fill : n) : 0;
-        for (uint32_t i = 0; i < n; i++) {
-            float l = 0, r = 0;
-            if (i < take) {
-                const uint8_t *f = cl->ring + (size_t)((cl->rd + i) % cl->buf_frames) * cl->frame_bytes;
-                if (cl->fmt_float) { memcpy(&l, f, 4); if (cl->fmt_ch > 1) memcpy(&r, f + 4, 4); else r = l; }
-                else { int16_t a, b; memcpy(&a, f, 2); if (cl->fmt_ch > 1) memcpy(&b, f + 2, 2); else b = a; l = a / 32768.0f; r = b / 32768.0f; }
+        next.tv_nsec += (long)tick_ns;
+        if (next.tv_nsec >= 1000000000l) { next.tv_nsec -= 1000000000l; next.tv_sec++; }
+
+        if (have_sink) {
+            int q = w64_audio_sink_queued();
+            if (cl->started) {
+                if (q < min_q) min_q = q;
+                if (q > max_q) max_q = q;
+                if (q < low_queued) sink_low++;
             }
-            out[2 * i] = l * cl->volume; out[2 * i + 1] = r * cl->volume;
-        }
-        cl->rd = (cl->rd + take) % cl->buf_frames;
-        cl->fill -= take;
-        if (cl->started) cl->played += n;
-        uint64_t ev = cl->event;
-        pthread_mutex_unlock(&cl->mu);
-        if (have_sink && cl->started) w64_audio_sink_write(out, (int)n);
-        if (ev && cl->started) w64_sem_release(ev);
-        /* level meter for the log: peak and underruns over ~10 s (is FMOD producing sound?) */
-        {
-            static float peak; static unsigned blocks, starved;
+            uint32_t take = 0;
+            uint64_t ev = 0;
+            if (cl->started && q < max_queued) {
+                uint32_t room = (uint32_t)(max_queued - q);
+                if (room > out_cap) room = out_cap;
+                pthread_mutex_lock(&cl->mu);
+                take = cl->fill < room ? cl->fill : room;
+                for (uint32_t i = 0; i < take; i++) {
+                    float l = 0, r = 0;
+                    const uint8_t *f = cl->ring + (size_t)((cl->rd + i) % cl->buf_frames) * cl->frame_bytes;
+                    if (cl->fmt_float) { memcpy(&l, f, 4); if (cl->fmt_ch > 1) memcpy(&r, f + 4, 4); else r = l; }
+                    else { int16_t a, b; memcpy(&a, f, 2); if (cl->fmt_ch > 1) memcpy(&b, f + 2, 2); else b = a; l = a / 32768.0f; r = b / 32768.0f; }
+                    out[2 * i] = l * cl->volume; out[2 * i + 1] = r * cl->volume;
+                }
+                cl->rd = (cl->rd + take) % cl->buf_frames;
+                cl->fill -= take;
+                cl->played += take;
+                ev = cl->event;
+                pthread_mutex_unlock(&cl->mu);
+                /* Only push real FMOD frames; NEVER inject synthetic zero-padding gaps into SDL3! */
+                if (take > 0) {
+                    w64_audio_sink_write(out, (int)take);
+                    for (uint32_t i = 0; i < 2 * take; i++) { float a = out[i] < 0 ? -out[i] : out[i]; if (a > peak) peak = a; }
+                } else if (q == 0) {
+                    starved++;
+                }
+                if (ev) w64_sem_release(ev);
+            }
+            if (++ticks >= 2000) { /* 10 s at 5 ms tick */
+                w64_log("[wasapi] last 10 s: peak %.3f, %u empty, %u sink_low (q=%d..%d ms), volume %.2f",
+                        peak, starved, sink_low, min_q == 1000000 ? 0 : min_q * 1000 / RATE, max_q * 1000 / RATE, cl->volume);
+                peak = 0; ticks = starved = sink_low = 0; min_q = 1000000; max_q = 0;
+            }
+        } else {
+            uint32_t n = cl->period_frames;
+            pthread_mutex_lock(&cl->mu);
+            uint32_t take = cl->started ? (cl->fill < n ? cl->fill : n) : 0;
+            for (uint32_t i = 0; i < n; i++) {
+                float l = 0, r = 0;
+                if (i < take) {
+                    const uint8_t *f = cl->ring + (size_t)((cl->rd + i) % cl->buf_frames) * cl->frame_bytes;
+                    if (cl->fmt_float) { memcpy(&l, f, 4); if (cl->fmt_ch > 1) memcpy(&r, f + 4, 4); else r = l; }
+                    else { int16_t a, b; memcpy(&a, f, 2); if (cl->fmt_ch > 1) memcpy(&b, f + 2, 2); else b = a; l = a / 32768.0f; r = b / 32768.0f; }
+                }
+                out[2 * i] = l * cl->volume; out[2 * i + 1] = r * cl->volume;
+            }
+            cl->rd = (cl->rd + take) % cl->buf_frames;
+            cl->fill -= take;
+            if (cl->started) cl->played += n;
+            uint64_t ev = cl->event;
+            pthread_mutex_unlock(&cl->mu);
+            if (ev && cl->started) w64_sem_release(ev);
             for (uint32_t i = 0; i < 2 * n; i++) { float a = out[i] < 0 ? -out[i] : out[i]; if (a > peak) peak = a; }
             if (cl->started && take < n) starved++;
-            if (++blocks >= 1000) {
-                w64_log("[wasapi] last 10 s: peak %.3f, %u of %u blocks short, volume %.2f", peak, starved, blocks, cl->volume);
-                peak = 0; blocks = starved = 0;
+            if (++ticks >= 1000) {
+                w64_log("[wasapi] last 10 s: peak %.3f, %u of %u blocks short, volume %.2f", peak, starved, ticks, cl->volume);
+                peak = 0; ticks = starved = 0;
             }
         }
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);

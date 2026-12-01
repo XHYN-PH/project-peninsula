@@ -85,10 +85,17 @@ static void attach_surface(void)
 
 #define WM_ACTIVATEAPP 0x001C
 
+static SDL_AudioStream *g_astream;
+static int g_ach = 2;
+
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
     (void)userdata;
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        if (g_astream) {
+            SDL_PauseAudioStreamDevice(g_astream);
+            SDL_ClearAudioStream(g_astream);
+        }
         w64_user32_post_input(WM_ACTIVATEAPP, 0, 0);
         hp_wsi_pause(1, 2000);
         hp_wsi_set_window(NULL);
@@ -97,20 +104,30 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
     } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
         attach_surface();
         hp_wsi_pause(0, 0);
+        if (g_astream) SDL_ResumeAudioStreamDevice(g_astream);
         w64_user32_post_input(WM_ACTIVATEAPP, 1, 0);
     }
     return true;
 }
 
 /* ---- audio: WASAPI emulation (runtime/src/wasapi.c) plays through an SDL audio stream ---- */
-static SDL_AudioStream *g_astream;
-static int g_ach = 2;
 int w64_audio_sink_open(int rate, int channels)
 {
+    /* Disable AAudio ultra-low-latency (2-4 ms callbacks) so 3D rendering / GC / worker bursts
+     * never cause AAudio hardware underruns, and align device period with FMOD's 1024-frame mix. */
+    SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "0");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
     SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, rate };
     g_astream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (!g_astream) { w64_log("[android] audio: %s", SDL_GetError()); return -1; }
     g_ach = channels;
+    SDL_AudioSpec dev_spec = { 0 };
+    int dev_frames = 0;
+    SDL_AudioDeviceID dev_id = SDL_GetAudioStreamDevice(g_astream);
+    if (dev_id) SDL_GetAudioDeviceFormat(dev_id, &dev_spec, &dev_frames);
+    w64_log("[android] audio opened: driver=%s dev=%dHz %dch frames=%d (req=%dHz %dch)",
+            SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
+            dev_spec.freq, dev_spec.channels, dev_frames, rate, channels);
     SDL_ResumeAudioStreamDevice(g_astream);
     return 0;
 }
