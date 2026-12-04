@@ -287,6 +287,19 @@ void w64_add_override(uint64_t va, w64_fn fn, const char *name)
     if (g_novr < 64) { g_ovr[g_novr].va = va; g_ovr[g_novr].fn = fn; g_ovr[g_novr].name = name; g_novr++; }
 }
 
+int w64_has_override(uint64_t va)
+{
+    if (getenv("W64_NO_OVERRIDES")) return 0;
+    for (int k = 0; k < g_novr; k++) if (g_ovr[k].va == va) return 1;
+    return 0;
+}
+
+void w64_for_each_override(void (*cb)(uint64_t va))
+{
+    if (!cb || getenv("W64_NO_OVERRIDES")) return;
+    for (int k = 0; k < g_novr; k++) cb(g_ovr[k].va);
+}
+
 static void ht_build(void)
 {
     g_ht = calloc(HT_SIZE, sizeof *g_ht);
@@ -454,6 +467,10 @@ void dispatch(CPU *c, uint64_t target)
             return;
         }
     }
+#ifdef W64_LAZY_JIT
+    extern int w64_jit_dispatch(CPU *c, uint64_t target);
+    if (tm && w64_jit_dispatch(c, target)) return;
+#endif
     if (target == 0) w64_fatal(c, "call to NULL");
     w64_fatal(c, "dispatch to unknown guest address %#llx", (unsigned long long)target);
 }
@@ -587,6 +604,9 @@ void w64_thread_detach(void)
     t_reg = NULL;
     /* Wait for any in-progress stop-the-world Boehm GC guest-root scan before freeing stack/CPU. */
     while (atomic_load_explicit(&g_gc_scanning, memory_order_acquire) > 0) sched_yield();
+#ifdef W64_LAZY_JIT
+    { extern void w64_jit_thread_detach(void); w64_jit_thread_detach(); }
+#endif
     uint64_t hi, lo, tlsp, ex;
     memcpy(&hi, teb + TEB_STACK_BASE, 8);
     memcpy(&lo, teb + TEB_STACK_LIMIT, 8);
@@ -621,6 +641,9 @@ void w64_gc_push_guest_roots(void (*push_fn)(void *lo, void *hi))
             if (bot < hi) push_fn((void *)(uintptr_t)bot, (void *)(uintptr_t)hi);
         }
     }
+#ifdef W64_LAZY_JIT
+    { extern void w64_jit_gc_push_roots(void (*push_fn)(void *, void *)); w64_jit_gc_push_roots(push_fn); }
+#endif
     atomic_fetch_sub_explicit(&g_gc_scanning, 1, memory_order_release);
 }
 
@@ -726,6 +749,9 @@ int w64_load(const char *gamedir)
         memcpy(g_peb + 0xB8, &v, 4);             /* NumberOfProcessors */
     }
     ht_build();
+#ifdef W64_LAZY_JIT
+    { extern int w64_jit_setup(const char *userdir); if (w64_jit_setup(w64_userdir)) return -1; }
+#endif
     return 0;
 }
 

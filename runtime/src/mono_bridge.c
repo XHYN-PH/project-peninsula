@@ -334,6 +334,7 @@ void w64_mono_log_crash(uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fault)
                 (unsigned long long)c->rdx, (unsigned long long)c->r8, (unsigned long long)c->r9,
                 g_last_tramp_name ? g_last_tramp_name : "none",
                 (unsigned long long)g_last_tramp_va);
+        w64_backtrace(c);
     }
 #endif
     char *pmip_pc = mono_pmip((void *)(uintptr_t)pc);

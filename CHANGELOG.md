@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.4 – Clean-Room On-Device Cranelift Lazy JIT Edition
+
+- **100% Clean-Room Prebuilt Lazy JIT APK (`TheForest-Android-Lazy-0.2.4.apk`, `9.4 MB`):**
+  - Added an embedded Rust/Cranelift on-device x86-64 → ARM64 Lazy JIT engine (`jit/` → `libtfjit.a`, `runtime/src/w64_jit.c`, `runtime/src/modules_lazy.c`) that compiles all five Win64 PE modules (`TheForest.exe`, `fmod.dll`, `fmodstudio.dll`, `CSteamworks.dll`, `UnityImageNativePlugin.dll`) on demand directly on the Android device from the user's own PC game files.
+  - **Zero game code, zero lifted functions (`0` `L_00014`/`L_00018` symbols in `libmain.so`), zero game assets** — can be built without game binaries (`./build.sh --lazy`) and distributed as a clean-room Bring-Your-Own-Files APK.
+  - **Persistent On-Device Code Cache (`tfjit-v2-aarch64-<pe_sha16>.bin`):** Compiled ARM64 machine code and relocations are persisted under `Android/data/ch.plum.theforest/files/user/jit_cache/` so subsequent launches reload tens of thousands of compiled functions instantaneously.
+  - **Multi-Module PE Loader & Full ISA Coverage:** Dynamic PE Import Directory (`DataDirectory[1]`) binding across all 5 Win64 images (`runtime/src/modules.c`), Boehm GC guest register + stack root scanning for JIT threads (`w64_jit_gc_push_roots`), full x87 (`Fprem`/`Fxam`/`Fnstsw`/`Fsubr`/`Fdivr`/`Fucom*`/`Fnstcw`/`Fldcw`), 8/16/32/64-bit `MUL`/`IMUL`/`DIV`/`IDIV`, memory bit-string `BT`/`BTS`/`BTR`/`BTC`, and SSE3 (`Movshdup`/`Movsldup`/`Movddup`/`Lddqu`) lowering.
+- **Localized Launcher & JIT Cache Controls (`Launcher.java`, `GameImporter.java`, `res/values/strings.xml`, `res/values-de/strings.xml`):**
+  - Full automatic English (default) and German localization following the Android system language across both Launcher and importer progress/error messages.
+  - Added a **"Clear JIT Cache (XX.X MB)" / „JIT-Cache leeren (XX,X MB)“** button in the Lazy JIT Launcher and relaxed strict per-build SHA-256 hash rejection in Lazy JIT mode (`BuildConfig.LAZY_JIT`) so any 64-bit PC copy of *The Forest* can be imported.
+- **Verified on Real Hardware (`Alldocube iPlay 60 Mini Turbo`, Snapdragon 6 Gen 1 / Adreno 710, `1280×800`):**
+  - `TheForest-Android-Lazy-0.2.4.apk` (`9.4 MB`, `libmain.so` `12.7 MB`, `0` lifted symbols, 16 KiB ELF alignment, `apksigner verify` PASS).
+  - Cold boot compiled `29,305` ARM64 functions (`32.7 MB` cache) across all 5 PE modules with **zero** crashes or exceptions; warm boot reloaded all `29,305` functions cleanly from disk.
+  - **3D Cave Title Screen:** **23.7 fps** (`1280×800`), live FMOD Studio WASAPI → SDL3 stereo audio (`empty=0 low=0 wait=0`).
+  - **3D Open-World `ForestMain_v08`:** full 3D crashed plane interior & sunlit forest with HUD at **16.0–16.8 fps** on mid-range Snapdragon 6 Gen 1 / Adreno 710, zero exceptions.
+
 ## 0.2.3 – Multi-Client WASAPI Audio Mixer Fix (Eliminates Choppy Audio)
 
 - **Root Cause Found & Fixed — Dual WASAPI Clients Interleaving Silence (`runtime/src/wasapi.c`, `android/native/android_main.c`):**

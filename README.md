@@ -1,8 +1,11 @@
-# The Forest – Android Port (Build It Yourself)
+# The Forest – Android Port (Clean-Room Lazy JIT & Static Recompilation)
 
-A native Android (`arm64-v8a`) port of the PC version of **The Forest** (Unity 5.6.5p4, Win64, Direct3D 11, FMOD Studio), implemented as a **static recompilation**: the x86-64 machine code of `TheForest.exe` and its four native Win64 plugins (`fmod.dll`, `fmodstudio.dll`, `CSteamworks.dll`, `UnityImageNativePlugin.dll` — **246,400 functions** across **619 C units**) is translated ahead-of-time to C and compiled natively for ARM64 with the Android NDK. C# scripts run natively on a cross-compiled ARM64 **Unity Mono 4.8** runtime (Boehm GC), Direct3D 11 runs via **DXVK Native 1.9.2b** on Vulkan 1.1, and FMOD audio routes through a native WASAPI → **SDL3** bridge — no emulator, no Wine, no Box64.
+A native Android (`arm64-v8a`) port of the PC version of **The Forest** (Unity 5.6.5p4, Win64, Direct3D 11, FMOD Studio), available in **two modes** sharing the same native Android runtime (**Unity Mono 4.8** ARM64 Boehm GC, **DXVK Native 1.9.2b** D3D11 → Vulkan 1.1, and native multi-client **WASAPI → SDL3/AAudio** audio mixer — no Wine, no Box64):
 
-**No prebuilt APK and no game files are distributed here.** You build the APK yourself from **your own** legally purchased PC copy: the build statically recompiles your local Win64 binaries on your machine. This repository contains only original runtime, bridge, build, DXVK/Mono/pcrecomp patch, and Android wrapper code (no game code, no game assets). The app imports the game data (`TheForest.exe`, `TheForest_Data/`) from your own copy on the device. The resulting APK contains code recompiled from your binaries and is for personal use only; do not redistribute it. *The Forest* is © Endnight Games Ltd.; this project is unaffiliated with Endnight Games.
+1. **Clean-Room On-Device Lazy JIT (`v0.2.4`, Prebuilt APK available — Bring Your Own PC Files):** Embeds a clean-room Rust/Cranelift x86-64 → ARM64 JIT compiler (`jit/` → `libtfjit.a`) that compiles `TheForest.exe` and its four native Win64 plugins (`fmod.dll`, `fmodstudio.dll`, `CSteamworks.dll`, `UnityImageNativePlugin.dll`) directly on your Android device on demand and caches the compiled ARM64 code on disk (`jit_cache/`). The **9.4 MB** Lazy JIT APK contains **zero game code, zero lifted functions, and zero game assets** — just install it and import your own PC copy of *The Forest*.
+2. **Static AOT Recompilation (Build It Yourself):** Translates all **246,400 functions** across **619 C units** ahead-of-time to C and compiles them natively with Clang `-O2 -march=armv8.2-a` for maximum peak frame rate. Because a statically recompiled APK contains code lifted from your local PC binaries, no static AOT APK is distributed — build it locally for personal use only via `./build.sh "/path/to/The Forest"`.
+
+**No game files are distributed here.** You must supply your own legally purchased PC copy of *The Forest* (`TheForest.exe` + `TheForest_Data/`). *The Forest* is © Endnight Games Ltd.; this project is unaffiliated with Endnight Games.
 
 *Deutsche Version: [README.de.md](README.de.md)*
 
@@ -20,14 +23,15 @@ A native Android (`arm64-v8a`) port of the PC version of **The Forest** (Unity 5
 
 ## Status
 
-Playable singleplayer (`0.2.3`). Verified on real Android hardware (**AYN Odin 3** and **Samsung Galaxy Tab S8 Ultra**): boot, 3D cave title screen, full controller-only NGUI menu navigation (`A`/`B`/`Y`/`Start`, sticks, D-Pad), new game creation, `ForestMain_v08` open-world loading (`0` Mono/Astar/ItemDatabase exceptions), plane crash intro & skip, outdoor 3D Forest exploration, glitch-free FMOD Studio WASAPI → SDL3/AAudio stereo audio, direct Android physical gamepad driver + auto-hiding toggleable on-screen `PadView`, automatic ZIP64 data-pack unpacking, automatic first-run crisp mobile graphics preset (`FullRes` textures + `FXAA`), and background/resume lifecycle (same PID, persistent Adreno `VkPipelineCache`). Technical log: [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
+Playable singleplayer (`0.2.4`). Verified on real Android hardware (**AYN Odin 3**, **Samsung Galaxy Tab S8 Ultra**, and **Alldocube iPlay 60 Mini Turbo**): boot, 3D cave title screen, full controller-only NGUI menu navigation (`A`/`B`/`Y`/`Start`, sticks, D-Pad), new game creation, `ForestMain_v08` open-world loading (`0` Mono/Astar/ItemDatabase exceptions), plane crash intro & skip, outdoor 3D Forest exploration, glitch-free FMOD Studio WASAPI → SDL3/AAudio stereo audio, direct Android physical gamepad driver + auto-hiding toggleable on-screen `PadView`, automatic English/German launcher localization, automatic ZIP64 data-pack unpacking, automatic first-run crisp mobile graphics preset (`FullRes` textures + `FXAA`), and persistent on-device Lazy JIT code cache (`tfjit-v2-aarch64-*.bin`) + Adreno `VkPipelineCache`. Technical log: [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
 
-| Device | GPU | Resolution | Title Screen | Open-World Forest (`0.2.0`) | Memory (PSS) |
-|---|---|---|---|---|---|
-| Samsung Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1) | Adreno 730 | 1280×800 | **60.4 fps** (`p50 = 16.5–16.7 ms`) | **30.9–34.2 fps** (`p50 = 27.5–32.6 ms`, up from `9.8 fps` in `0.1.0` — **3.3×–3.6× faster**) | `2.98 GB` in-game |
-| AYN Odin 3 (Android 15, Snapdragon 8 Elite) | Adreno 830 | 1280×720 | **59.7–60.3 fps** (`p50 = 16.5–16.8 ms`) | `0.1.0` baseline: `14.1–16.3 fps`; `0.2.0` targets **~50–60 fps** with the 3.3×–3.6× speedup | `1.11 GB` title / `2.07 GB` in-game |
+| Device | Mode | GPU | Resolution | Title Screen | Open-World Forest | Memory (PSS) |
+|---|---|---|---|---|---|---|
+| Samsung Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1) | Static AOT (`0.2.0`) | Adreno 730 | 1280×800 | **60.4 fps** (`p50 = 16.5–16.7 ms`) | **30.9–34.2 fps** (`p50 = 27.5–32.6 ms`) | `2.98 GB` in-game |
+| AYN Odin 3 (Android 15, Snapdragon 8 Elite) | Static AOT (`0.1.0`) | Adreno 830 | 1280×720 | **59.7–60.3 fps** (`p50 = 16.5–16.8 ms`) | `0.1.0`: `14.1–16.3 fps`; `0.2.x` targets **~50–60 fps** | `1.11 GB` title / `2.07 GB` in-game |
+| Alldocube iPlay 60 Mini Turbo (Snapdragon 6 Gen 1) | **Clean-Room Lazy JIT (`0.2.4`)** | Adreno 710 | 1280×800 | **23.7 fps** (`29,305` cached funcs, `32.7 MB` cache) | **16.0–16.8 fps** (crashed plane & 3D forest, `0` exceptions) | ~2.1 GB |
 
-Requirements: `arm64-v8a` Android 10+ (API 29+), Vulkan 1.1, **≥ 6 GB RAM**, ~2.2 GB free storage for game data and shader caches. Verified on Qualcomm Adreno 730 and Adreno 830; Mali and Xclipse GPUs are untested.
+Requirements: `arm64-v8a` Android 10+ (API 29+), Vulkan 1.1, **≥ 6 GB RAM**, ~2.2 GB free storage for game data and shader/JIT caches. Verified on Qualcomm Adreno 710, Adreno 730, and Adreno 830; Mali and Xclipse GPUs are untested.
 
 ## Build Requirements
 
@@ -42,13 +46,27 @@ Requirements: `arm64-v8a` Android 10+ (API 29+), Vulkan 1.1, **≥ 6 GB RAM**, ~
 
 ## Build
 
+### Option A: Clean-Room Lazy JIT APK (No Game Files Needed to Build)
+
+Download the prebuilt `TheForest-Android-Lazy-0.2.4.apk` from [GitHub Releases](https://github.com/zwaetschge/theforest-android/releases), or build it yourself with zero game files required:
+
+```sh
+git clone https://github.com/zwaetschge/theforest-android.git
+cd theforest-android
+./build.sh --lazy
+```
+
+Output: `out/TheForest-Android-Lazy-0.2.4.apk` (~9.4 MB, 100% clean-room).
+
+### Option B: Static AOT Recompilation APK (Build From Your Own PC Copy)
+
 ```sh
 git clone https://github.com/zwaetschge/theforest-android.git
 cd theforest-android
 ./build.sh "/path/to/The Forest"
 ```
 
-Output: `out/TheForest-Android-0.2.3.apk` (~64 MB).
+Output: `out/TheForest-Android-0.2.4.apk` (~64 MB, personal use only).
 
 What `./build.sh` does (inside Docker via `docker/Dockerfile` and `tools/build.sh`):
 
@@ -64,12 +82,12 @@ Low on RAM? Pass `JOBS=4 ./build.sh ...` to cap parallel compilation jobs. On Li
 
 ## Install & Play
 
-1. Install the APK: `adb install -r out/TheForest-Android-0.2.3.apk`
+1. Install the APK: `adb install -r out/TheForest-Android-Lazy-0.2.4.apk` (or your locally built `out/TheForest-Android-0.2.4.apk`).
 2. Import your PC game data (~1.99 GB: `TheForest.exe` and `TheForest_Data/`):
-   - Open the app and tap **"Ordner wählen"** to pick your game folder via Android SAF, **or**
-   - pack your game folder into a ZIP/ZIP64 archive and pick it via **"Datenpaket (ZIP) wählen"** (or drop it into `Android/obb/ch.plum.theforest/` for automatic unpacking on next launch), **or**
+   - Open the app and tap **"Select Folder" / „Ordner wählen“** to pick your game folder via Android SAF, **or**
+   - pack your game folder into a ZIP/ZIP64 archive and pick it via **"Select Data Pack (ZIP)" / „Datenpaket (ZIP) wählen“** (or drop it into `Android/obb/ch.plum.theforest/` for automatic unpacking on next launch), **or**
    - copy via USB/ADB into `Android/data/ch.plum.theforest/files/game/`.
-3. Tap **"Spielen"**.
+3. Tap **"Play" / „Spielen“**. *(On Lazy JIT first launch, functions are compiled on demand and cached in `jit_cache/`; subsequent launches reload them instantly.)*
 
 ### Controls & Options
 
@@ -77,12 +95,12 @@ Low on RAM? Pass `JOBS=4 ./build.sh ...` to cap parallel compilation jobs. On Li
 - **On-Screen Pad (`PadView`)**: left stick, `A`/`B`/`X`/`Y`, `LB`/`RB`/`LT`/`RT`, `LS`/`RS`, `Back`/`Start`, right-half swipe for camera look, short tap for menu clicks, and **`Pad` / `Pad ✕`** in the top-right corner to toggle visibility.
 - **Resolution**: defaults to 1280 px width (`1280×720`, hardware-scaled by Android) for best performance; optional **"Volle Bildschirmauflösung"** toggle in the launcher.
 - **Graphics Preset**: on first launch (or one-time upgrade from `0.1.0`), applies a crisp mobile graphics preset (`FullRes` textures + `FXAA` + mobile-tuned shadows/physics) for 30–60 fps; all settings remain freely adjustable in-game under `OPTIONS → GRAPHICS`, and the launcher includes a one-tap reset button.
-- **Saves, Config & Caches**: stored under `Android/data/ch.plum.theforest/files/user/` (`registry.dat`, `C/Users/Player/...`, `vk_pipeline.cache`, `app_process64.dxvk-cache`, `runtime.log`).
+- **Saves, Config & Caches**: stored under `Android/data/ch.plum.theforest/files/user/` (`registry.dat`, `C/Users/Player/...`, `jit_cache/tfjit-v2-aarch64-*.bin`, `vk_pipeline.cache`, `app_process64.dxvk-cache`, `runtime.log`).
 
 ## Known Limitations
 
 - **Multiplayer / Steamworks:** Offline-stubbed (`runtime/src/steam.c`); singleplayer modes run fully offline.
-- **GPU Support:** Verified on Qualcomm Adreno 730 and Adreno 830; Mali and Xclipse GPUs are untested.
+- **GPU Support:** Verified on Qualcomm Adreno 710, Adreno 730, and Adreno 830; Mali and Xclipse GPUs are untested.
 
 ## License
 

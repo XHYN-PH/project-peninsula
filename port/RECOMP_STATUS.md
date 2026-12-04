@@ -33,6 +33,17 @@ Compiling **614.5 of 619 units (99.3%)** at `-O2 -march=armv8.2-a` shrinks `libm
 - **Input & Android Shell**: Direct Android hardware gamepad driver (`ForestActivity.java` → `nativeSetHwPad` → `runtime/src/xinput.c`) plus virtual XInput RawInput/HID device (`VID_045E&PID_028E&IG_00` across `user32.c`, `k32_file.c`, `tf_compat.c`) so both Rewired gameplay controls and Unity 5.6 NGUI menu buttons (`KeyCode.JoystickButton0..9`) work natively without touch. `PadView.java` auto-hides when a physical controller is present and remains toggleable via the top-right `Pad` button. `Launcher.java` / `GameImporter.java` support SAF folder import, manual ZIP/ZIP64 import, and automatic Plum Hub ZIP64 unpacking from `Android/obb/ch.plum.theforest/`.
 - **Offline Steamworks Stub**: `runtime/src/steam.c` stubs `CSteamworks` / `SteamAPI` for full offline singleplayer operation.
 
+## Clean-Room On-Device Cranelift Lazy JIT (`0.2.4`)
+
+In addition to the static AOT pipeline above, `build.sh --lazy` builds a **100% clean-room** APK (`out/TheForest-Android-Lazy-0.2.4.apk`, `9.4 MB`, `libmain.so` `12.7 MB`, **0** statically lifted `L_00014`/`L_00018` symbols, SHA-256 `9c5060bc7b295e86c316ea7077db32521e3a1b749be2b915e86492f94e513503`):
+
+- **Rust/Cranelift Multi-Image Engine (`jit/` → `libtfjit.a`, `runtime/src/w64_jit.c`, `runtime/src/modules_lazy.c`):** Loads all 5 Win64 PE images at runtime, resolves PE Import Directories (`DataDirectory[1]`) across modules (`runtime/src/modules.c`), compiles `.pdata` functions on demand to native ARM64 (`aarch64`) or x86-64 host code, and persists unpatched templates + relocations in `jit_cache/tfjit-v2-<arch>-<pe_sha16>.bin`.
+- **ISA & Runtime Completeness:** Full x87 (`Fprem`/`Fxam`/`Fnstsw`/`Fsubr`/`Fdivr`/`Fucom*`/`Fnstcw`/`Fldcw`), 8/16/32/64-bit one-operand `MUL`/`IMUL`/`DIV`/`IDIV`, memory bit-string `BT`/`BTS`/`BTR`/`BTC`, SSE3 (`Movshdup`/`Movsldup`/`Movddup`/`Lddqu`), `SE_TAIL_PENDING` tail-call dispatch, and Boehm GC guest register + stack root scanning (`w64_jit_gc_push_roots`).
+- **Hardware Verification — Alldocube iPlay 60 Mini Turbo (`Adreno 710`, Snapdragon 6 Gen 1, `1280×800`, `0.2.4` Lazy JIT):**
+  - Cold boot compiled `29,305` ARM64 functions (`32.7 MB` `tfjit-v2-aarch64-b5c14ce346bb1983.bin`), **0** crashes, **0** Mono/Astar/ItemDatabase exceptions; warm boot reloaded all `29,305` functions from disk immediately.
+  - **3D Cave Title Screen:** **23.7 fps** (`1280×800`), live FMOD Studio WASAPI → SDL3 stereo audio (`empty=0 low=0 wait=0`).
+  - **3D Open-World `ForestMain_v08`:** `Load ForestMain_v08: 22.17 s`, `Activation: 19.70 s`, full 3D crashed plane interior & sunlit pine forest + HUD at **16.0–16.8 fps**.
+
 ## Hardware Verification — Samsung Galaxy Tab S8 Ultra (`Adreno 730`, Snapdragon 8 Gen 1, `0.2.0` / `0.2.1`)
 
 Measured on signed release APKs `out/TheForest-Android-0.2.0.apk` and `out/TheForest-Android-0.2.1.apk` (`64 MB`, `0.2.1` SHA-256 `5fe13808814f40acf7e7377269af142bc1984ec8275d341a7e751d4cdc50bb91`) with `HP_STUTTER=1;HP_SYNC_INTERVAL=0` at default `1280×800` render resolution and default `W64_NCPU=4`:
@@ -67,4 +78,4 @@ Measured on release APK `out/TheForest-Android-0.1.0.apk` (`79,791,910` bytes, S
 ## Known Limitations
 
 - **Multiplayer / Steamworks:** Stubbed offline (`runtime/src/steam.c`); singleplayer (`Normal`, `Hard`, `Hard Survival`, `Peaceful`) works fully offline.
-- **GPU Coverage:** Verified on Qualcomm Adreno 730 and Adreno 830; Mali and Xclipse GPUs are untested.
+- **GPU Coverage:** Verified on Qualcomm Adreno 710 (Lazy JIT), Adreno 730, and Adreno 830; Mali and Xclipse GPUs are untested.
