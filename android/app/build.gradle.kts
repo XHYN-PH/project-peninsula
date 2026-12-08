@@ -3,14 +3,14 @@ plugins { id("com.android.application") }
 android {
     namespace = "ch.plum.theforest"
     compileSdk = 35
-    ndkVersion = "27.3.13750724"   // the NDK tools/build_android_so.sh uses
+    ndkVersion = System.getenv("ANDROID_NDK")?.let { file(it).name } ?: "27.2.12479018"
     buildToolsVersion = "35.0.0"
     defaultConfig {
         applicationId = "ch.plum.theforest"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.4"
+        versionCode = 7
+        versionName = "0.2.5"
         ndk { abiFilters += "arm64-v8a" }
         val libMain = file("src/main/jniLibs/arm64-v8a/libmain.so")
         val isLazy = System.getenv("TF_LAZY_JIT") == "1" ||

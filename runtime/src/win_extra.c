@@ -525,6 +525,13 @@ static void HeapQueryInformation_(CPU *c) { RET(0); }
 static void GetStartupInfoA_(CPU *c) { memset(AP(0), 0, 104); wr32(A(0), 104); RETV(); }
 static void GetNumaHighestNodeNumber_(CPU *c) { if (A(0)) wr32(A(0), 0); RET(1); }
 
+static void inet_ntoa_(CPU *c)
+{
+    static __thread char buf[32];
+    uint32_t ip = AU(0);
+    snprintf(buf, sizeof buf, "%u.%u.%u.%u", ip & 0xFFu, (ip >> 8) & 0xFFu, (ip >> 16) & 0xFFu, (ip >> 24) & 0xFFu);
+    RET((uint64_t)(uintptr_t)buf);
+}
 static const w64_export_t extra_exports[] = {
     { "WS2_32.dll", "#115", WSAStartup_ }, { "WS2_32.dll", "WSAStartup", WSAStartup_ },
     { "WS2_32.dll", "#116", WSACleanup_ }, { "WS2_32.dll", "WSACleanup", WSACleanup_ },
@@ -538,7 +545,9 @@ static const w64_export_t extra_exports[] = {
     { "WS2_32.dll", "#57", gethostname_ }, { "WS2_32.dll", "gethostname", gethostname_ },
     { "WS2_32.dll", "getaddrinfo", getaddrinfo_ }, { "WS2_32.dll", "GetAddrInfoW", getaddrinfo_ },
     { "WS2_32.dll", "freeaddrinfo", freeaddrinfo_ }, { "WS2_32.dll", "FreeAddrInfoW", freeaddrinfo_ },
-    { "WS2_32.dll", "#11", inet_addr_ }, { "WS2_32.dll", "#151", WSAFDIsSet_ },
+    { "WS2_32.dll", "#11", inet_addr_ }, { "WS2_32.dll", "inet_addr", inet_addr_ },
+    { "WS2_32.dll", "#12", inet_ntoa_ }, { "WS2_32.dll", "inet_ntoa", inet_ntoa_ },
+    { "WS2_32.dll", "#151", WSAFDIsSet_ },
     { "WS2_32.dll", "WSACreateEvent", WSACreateEvent_ },
     /* everything else that could pretend to work: SOCKET_ERROR + WSAENETDOWN */
     { "WS2_32.dll", "#1", wsa_fail }, { "WS2_32.dll", "#2", wsa_fail }, { "WS2_32.dll", "#4", wsa_fail },

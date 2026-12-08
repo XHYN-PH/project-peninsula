@@ -214,10 +214,10 @@ index ee47c89..74148ab 100644
          for t in sorted(targets):
              if t in known or not (text_lo <= t < text_hi):
 diff --git a/tools/lift/lift64_cpu.py b/tools/lift/lift64_cpu.py
-index 7bbe9ab..cdcb7d5 100644
+index 7bbe9ab..3d6373c 100644
 --- a/tools/lift/lift64_cpu.py
 +++ b/tools/lift/lift64_cpu.py
-@@ -183,7 +183,7 @@ SSE64_EXTRA = (
+@@ -183,9 +183,12 @@ SSE64_EXTRA = (
      frozenset(PACKED_ARITH) | frozenset(PACKED_MINMAX)
      | frozenset({'shufps', 'shufpd', 'unpcklps', 'unpckhps',
                   'unpcklpd', 'unpckhpd', 'movhlps', 'movlhps',
@@ -225,8 +225,13 @@ index 7bbe9ab..cdcb7d5 100644
 +                 'movmskps', 'movmskpd', 'sqrtps', 'sqrtpd', 'pmuludq', 'cvtpd2dq', 'cvttpd2dq', 'rcpps',
                   'rsqrtps', 'rsqrtss', 'rcpss', 'cvtdq2pd',
                   'movlps', 'movhps', 'movlpd', 'movhpd',
++                 'movshdup', 'movsldup', 'movddup',
++                 'haddps', 'hsubps', 'addsubps',
++                 'haddpd', 'hsubpd', 'addsubpd', 'lddqu',
                   'cvtsi2ssl', 'cvtsi2sdl', 'cvtsi2ssq', 'cvtsi2sdq',
-@@ -279,7 +279,7 @@ SSE64_MOV128 = frozenset({'movntdqa', 'lddqu'})
+                  'ldmxcsr', 'stmxcsr'})
+ )
+@@ -279,7 +282,7 @@ SSE64_MOV128 = frozenset({'movntdqa', 'lddqu'})
  
  PINTEGER_MISC = frozenset({
      'pmullw', 'pmulhw', 'pmulhuw', 'pmaddwd', 'pavgb', 'pavgw',
@@ -235,7 +240,7 @@ index 7bbe9ab..cdcb7d5 100644
  })
  
  SSE64_MNEMONICS = (SSE_MNEMONICS | SSE64_EXTRA
-@@ -289,6 +289,33 @@ SSE64_MNEMONICS = (SSE_MNEMONICS | SSE64_EXTRA
+@@ -289,6 +292,33 @@ SSE64_MNEMONICS = (SSE_MNEMONICS | SSE64_EXTRA
                     | SSE64_MOV128)
  
  
@@ -269,7 +274,7 @@ index 7bbe9ab..cdcb7d5 100644
  class Lifter:
      def __init__(self, image_size, read_va=None, image_base=None):
          self.image_lo = IMAGE_BASE if image_base is None else image_base
-@@ -477,6 +504,179 @@ class Lifter:
+@@ -477,6 +507,179 @@ class Lifter:
              'jrcxz': '(c->rcx == 0)', 'jecxz': '(R32(c->rcx) == 0)',
          }.get(m)
  
@@ -449,7 +454,7 @@ index 7bbe9ab..cdcb7d5 100644
      # ---- SSE --------------------------------------------------------------
      def _is_xmm(self, op):
          return op.type == X86_OP_REG and self.rname(op.reg).startswith('xmm')
-@@ -594,6 +794,17 @@ class Lifter:
+@@ -594,6 +797,17 @@ class Lifter:
              out.append(' }')
              return [''.join(out)]
  
@@ -467,7 +472,7 @@ index 7bbe9ab..cdcb7d5 100644
          if m == 'pmaddwd':
              k = self._xi(d)
              out = ['{ XMM _d = c->xmm[%d], _s = %s;' % (k, self._xm(insn, s))]
-@@ -821,6 +1032,16 @@ class Lifter:
+@@ -821,6 +1035,16 @@ class Lifter:
              rd_ = self._sd if wide else self._ss
              return ['%s = %s(%s);' % (rd_(insn, d), 'sqrt' if wide else 'sqrtf',
                                        rd_(insn, s))]
@@ -484,7 +489,7 @@ index 7bbe9ab..cdcb7d5 100644
          if m == 'sqrtps':
              n = self._xi(d)
              body = ' '.join('c->xmm[%d].f32[%d] = sqrtf(_s.f32[%d]);' % (n, i, i)
-@@ -850,8 +1071,11 @@ class Lifter:
+@@ -850,8 +1074,11 @@ class Lifter:
              return ['sse_compare(c, %s, %s);' % (rd_(insn, d), rd_(insn, s))]
  
          # ---- compares that write a mask ----
@@ -497,7 +502,62 @@ index 7bbe9ab..cdcb7d5 100644
              pred, width = mm.group(1), mm.group(2)
              wide = width == 'sd'
              rd_ = self._sd if wide else self._ss
-@@ -961,6 +1185,13 @@ class Lifter:
+@@ -914,6 +1141,54 @@ class Lifter:
+                     ' c->xmm[%d].u64[0] = _d.u64[%d]; c->xmm[%d].u64[1] = _s.u64[%d]; }'
+                     % (n, self._xm(insn, s), n, i, n, i)]
+ 
++        # SSE3 duplicate / horizontal / addsub / unaligned load (used by FMOD DSP & Vorbis)
++        if m == 'movshdup':
++            n = self._xi(d)
++            return ['{ XMM _s = %s;'
++                    ' c->xmm[%d].u32[0] = _s.u32[1]; c->xmm[%d].u32[1] = _s.u32[1];'
++                    ' c->xmm[%d].u32[2] = _s.u32[3]; c->xmm[%d].u32[3] = _s.u32[3]; }'
++                    % (self._xm(insn, s), n, n, n, n)]
++        if m == 'movsldup':
++            n = self._xi(d)
++            return ['{ XMM _s = %s;'
++                    ' c->xmm[%d].u32[0] = _s.u32[0]; c->xmm[%d].u32[1] = _s.u32[0];'
++                    ' c->xmm[%d].u32[2] = _s.u32[2]; c->xmm[%d].u32[3] = _s.u32[2]; }'
++                    % (self._xm(insn, s), n, n, n, n)]
++        if m == 'movddup':
++            n = self._xi(d)
++            if self._is_xmm(s):
++                j = self._xi(s)
++                return ['{ uint64_t _v = c->xmm[%d].u64[0]; c->xmm[%d].u64[0] = _v; c->xmm[%d].u64[1] = _v; }'
++                        % (j, n, n)]
++            return ['{ uint64_t _v = rd64(%s); c->xmm[%d].u64[0] = _v; c->xmm[%d].u64[1] = _v; }'
++                    % (self.addr_expr(insn, s), n, n)]
++        if m in ('haddps', 'hsubps'):
++            n = self._xi(d)
++            op = '+' if m == 'haddps' else '-'
++            return ['{ XMM _d = c->xmm[%d], _s = %s;'
++                    ' c->xmm[%d].f32[0] = _d.f32[0] %s _d.f32[1]; c->xmm[%d].f32[1] = _d.f32[2] %s _d.f32[3];'
++                    ' c->xmm[%d].f32[2] = _s.f32[0] %s _s.f32[1]; c->xmm[%d].f32[3] = _s.f32[2] %s _s.f32[3]; }'
++                    % (n, self._xm(insn, s), n, op, n, op, n, op, n, op)]
++        if m == 'addsubps':
++            n = self._xi(d)
++            return ['{ XMM _d = c->xmm[%d], _s = %s;'
++                    ' c->xmm[%d].f32[0] = _d.f32[0] - _s.f32[0]; c->xmm[%d].f32[1] = _d.f32[1] + _s.f32[1];'
++                    ' c->xmm[%d].f32[2] = _d.f32[2] - _s.f32[2]; c->xmm[%d].f32[3] = _d.f32[3] + _s.f32[3]; }'
++                    % (n, self._xm(insn, s), n, n, n, n)]
++        if m in ('haddpd', 'hsubpd'):
++            n = self._xi(d)
++            op = '+' if m == 'haddpd' else '-'
++            return ['{ XMM _d = c->xmm[%d], _s = %s;'
++                    ' c->xmm[%d].f64[0] = _d.f64[0] %s _d.f64[1]; c->xmm[%d].f64[1] = _s.f64[0] %s _s.f64[1]; }'
++                    % (n, self._xm(insn, s), n, op, n, op)]
++        if m == 'addsubpd':
++            n = self._xi(d)
++            return ['{ XMM _d = c->xmm[%d], _s = %s;'
++                    ' c->xmm[%d].f64[0] = _d.f64[0] - _s.f64[0]; c->xmm[%d].f64[1] = _d.f64[1] + _s.f64[1]; }'
++                    % (n, self._xm(insn, s), n, n)]
++        if m == 'lddqu' and s.type == X86_OP_MEM:
++            return ['rd128(%s, &c->xmm[%d]);' % (self.addr_expr(insn, s), self._xi(d))]
++
+         if m in ('movmskps', 'movmskpd'):
+             fn = 'sse_movmskps' if m == 'movmskps' else 'sse_movmskpd'
+             return [self.dst_write(insn, d, '%s(&c->xmm[%d])' % (fn, self._xi(s)))]
+@@ -961,6 +1236,13 @@ class Lifter:
                                  % (n, i, i))
              return ['{ XMM _s = %s; %s }' % (self._xm(insn, s), ' '.join(body))]
  
@@ -511,7 +571,7 @@ index 7bbe9ab..cdcb7d5 100644
          if m == 'cvtdq2pd':
              # Two ints from the LOW 64 bits, two doubles out.
              n = self._xi(d)
-@@ -1006,8 +1237,36 @@ class Lifter:
+@@ -1006,8 +1288,36 @@ class Lifter:
          ea = insn.address
          nxt = insn.address + insn.size
  
@@ -549,7 +609,7 @@ index 7bbe9ab..cdcb7d5 100644
  
          # An F3/F2 prefix is only a REP on a string instruction. On anything
          # else it is a hint, and the one that matters is `repz ret` (F3 C3) -
-@@ -1025,8 +1284,22 @@ class Lifter:
+@@ -1025,8 +1335,28 @@ class Lifter:
          def sz0():
              return ops[0].size
  
@@ -562,6 +622,12 @@ index 7bbe9ab..cdcb7d5 100644
 +            return [self.wr(insn, ops[0], '0x027F')]
 +        if m in ('fldcw', 'fnclex', 'fclex', 'fninit', 'finit', 'fwait', 'wait'):
 +            return ['/* %s: x87 control state not modelled */' % m]
++        if m == 'fxsave' and ops and ops[0].type == X86_OP_MEM:
++            return ['{ uint64_t _a = %s; memset((void *)(uintptr_t)_a, 0, 512);'
++                    ' wr16(_a, 0x037Fu); wr32(_a + 0x18u, c->mxcsr); wr32(_a + 0x1Cu, 0xFFFFu); }'
++                    % self.addr_expr(insn, ops[0])]
++        if m == 'fxrstor' and ops and ops[0].type == X86_OP_MEM:
++            return ['c->mxcsr = rd32((%s) + 0x18u);' % self.addr_expr(insn, ops[0])]
 +
 +        if self.is_mmx(insn):
 +            try:
@@ -574,7 +640,7 @@ index 7bbe9ab..cdcb7d5 100644
          if m[0] == 'f' and m not in ('fs',):
              return [_todo(ea, '%s %s (x87 not modelled)' % (m, insn.op_str))]
  
-@@ -1057,7 +1330,7 @@ class Lifter:
+@@ -1057,7 +1387,7 @@ class Lifter:
                          % (cond, self.dst_write(insn, d, self.src(insn, sop)))]
  
          # ---- data movement ----
@@ -583,7 +649,7 @@ index 7bbe9ab..cdcb7d5 100644
              d, s = two()
              return [self.dst_write(insn, d, self.src_ext(insn, s, d.size))]
          if m == 'lea':
-@@ -1141,6 +1414,11 @@ class Lifter:
+@@ -1141,6 +1471,11 @@ class Lifter:
              fn = {'shl': 'op_shl', 'sal': 'op_shl', 'shr': 'op_shr', 'sar': 'op_sar'}[m]
              return [self.dst_write(insn, d, '%s(c, %s, %s, %d)'
                                     % (fn, self._read_dst(insn, d), cnt, d.size))]
@@ -595,7 +661,7 @@ index 7bbe9ab..cdcb7d5 100644
          if m in ('rol', 'ror'):
              d = ops[0]
              cnt = self.src(insn, ops[1]) if len(ops) > 1 else '1'
-@@ -1158,12 +1436,29 @@ class Lifter:
+@@ -1158,12 +1493,29 @@ class Lifter:
          if m in ('bt', 'bts', 'btr', 'btc'):
              d, s = two()
              fn = 'op_' + m
@@ -625,7 +691,7 @@ index 7bbe9ab..cdcb7d5 100644
          if m in ('bsf', 'bsr'):
              d, s = two()
              fn = 'op_' + m
-@@ -1197,12 +1492,42 @@ class Lifter:
+@@ -1197,12 +1549,42 @@ class Lifter:
  
          if m == 'xchg':
              d, s = two()
@@ -668,7 +734,7 @@ index 7bbe9ab..cdcb7d5 100644
          if m in ('xadd', 'cmpxchg') and sz0() in (4, 8):
              d, s = two()
              sz = sz0()
-@@ -1247,6 +1572,12 @@ class Lifter:
+@@ -1247,6 +1629,12 @@ class Lifter:
              return ['SET8H(c->rax, (uint8_t)((c->sf<<7)|(c->zf<<6)|(c->af<<4)'
                      '|(c->pf<<2)|2|c->cf));']
  
@@ -681,7 +747,7 @@ index 7bbe9ab..cdcb7d5 100644
          # ---- multiply / divide ----
          if m == 'mul':
              s = ops[0]
-@@ -1314,14 +1645,18 @@ class Lifter:
+@@ -1314,14 +1702,18 @@ class Lifter:
                  # after setting rdx to the sign extension of rax (cqo) or to
                  # zero, so the 64/64 form below is what actually runs. A genuine
                  # 128-bit numerator would need __int128 and is caught, not guessed.
@@ -707,7 +773,7 @@ index 7bbe9ab..cdcb7d5 100644
              if sz == 4:
                  if sg:
                      return ['{ int64_t _n=(int64_t)(((uint64_t)R32(c->rdx)<<32)|R32(c->rax));'
-@@ -1435,7 +1770,7 @@ class Lifter:
+@@ -1435,7 +1827,7 @@ class Lifter:
                      % (extra, t.imm)]
  
          # ---- no-ops and flag fiddling ----
@@ -716,7 +782,7 @@ index 7bbe9ab..cdcb7d5 100644
              return ['/* %s */' % m]
          if m == 'cld':
              return ['/* cld */']
-@@ -1537,7 +1872,7 @@ class Lifter:
+@@ -1537,7 +1929,7 @@ class Lifter:
  
      def lift_function(self, code, start, name=None):
          self.jumptables = {}
@@ -725,7 +791,7 @@ index 7bbe9ab..cdcb7d5 100644
          end = start + len(code)
  
          # An extent that ends mid-instruction: read the few extra bytes that
-@@ -1550,7 +1885,7 @@ class Lifter:
+@@ -1550,7 +1942,7 @@ class Lifter:
                      extra = self.read_va(tail, (end - tail) + 15)
                  except Exception:
                      extra = b''

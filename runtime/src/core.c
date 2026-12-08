@@ -18,7 +18,7 @@
 #endif
 
 int64_t g_image_delta;
-__thread uint8_t *w64_teb;
+__thread uint8_t *w64_teb __attribute__((visibility("hidden")));
 uint64_t w64_image_base, w64_image_size, w64_entry;
 int w64_trace;
 extern uint64_t es3_eh_image_base;
@@ -26,6 +26,7 @@ extern uint64_t es3_eh_image_base;
 /* ------------------------------------------------------------------ logging */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_logf;
+static uint64_t g_log_t0_ns;
 
 void w64_log(const char *fmt, ...)
 {
@@ -34,17 +35,31 @@ void w64_log(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+    uint64_t now = w64_now_ns();
     pthread_mutex_lock(&g_log_mu);
+    if (!g_log_t0_ns) g_log_t0_ns = now;
+    uint64_t ms = (now - g_log_t0_ns) / 1000000ull;
+    unsigned mins = (unsigned)(ms / 60000ull);
+    unsigned secs = (unsigned)((ms / 1000ull) % 60ull);
+    unsigned rem  = (unsigned)(ms % 1000ull);
+    char ts[24];
+    snprintf(ts, sizeof ts, "[+%02u:%02u.%03u] ", mins, secs, rem);
 #ifdef __ANDROID__
     __android_log_write(ANDROID_LOG_INFO, "theforest", buf);
 #endif
+    fputs(ts, stderr);
     fputs(buf, stderr);
     if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', stderr);
     if (!g_logf) {
         const char *p = getenv("W64_LOGFILE");
         if (p && *p) g_logf = fopen(p, "a");
     }
-    if (g_logf) { fputs(buf, g_logf); if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', g_logf); fflush(g_logf); }
+    if (g_logf) {
+        fputs(ts, g_logf);
+        fputs(buf, g_logf);
+        if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', g_logf);
+        fflush(g_logf);
+    }
     pthread_mutex_unlock(&g_log_mu);
 }
 
@@ -85,16 +100,23 @@ static pthread_mutex_t g_todo_mu = PTHREAD_MUTEX_INITIALIZER;
 void w64_todo(uint64_t va, const char *text)
 {
     static uint64_t seen[8192];
+    static int todo_fatal = -1;
+    uint32_t h0 = (uint32_t)((va * 0x9E3779B97F4A7C15ull) >> 51);
+    for (uint32_t k = 0, h = h0; k < 8192; k++, h = (h + 1) & 8191) {
+        uint64_t s = __atomic_load_n(&seen[h], __ATOMIC_ACQUIRE);
+        if (s == va) return;
+        if (!s) break;
+    }
+    if (todo_fatal < 0) todo_fatal = getenv("W64_TODO_FATAL") != NULL;
     pthread_mutex_lock(&g_todo_mu);
     int dup = 0;
-    uint32_t h = (uint32_t)((va * 0x9E3779B97F4A7C15ull) >> 51);
-    for (uint32_t k = 0; k < 8192; k++, h = (h + 1) & 8191) {
+    for (uint32_t k = 0, h = h0; k < 8192; k++, h = (h + 1) & 8191) {
         if (seen[h] == va) { dup = 1; break; }
-        if (!seen[h]) { seen[h] = va; break; }
+        if (!seen[h]) { __atomic_store_n(&seen[h], va, __ATOMIC_RELEASE); break; }
     }
     pthread_mutex_unlock(&g_todo_mu);
     if (!dup) w64_log("[todo] %#llx: %s", (unsigned long long)va, text);
-    if (getenv("W64_TODO_FATAL")) w64_fatal(w64_cpu(), "untranslated instruction at %#llx", (unsigned long long)va);
+    if (todo_fatal) w64_fatal(w64_cpu(), "untranslated instruction at %#llx", (unsigned long long)va);
 }
 
 /* ------------------------------------------------------------------ strings */
@@ -193,8 +215,56 @@ w64_fn w64_find(const char *dll, const char *name)
 
 typedef struct { w64_fn fn; const char *dll, *name; } slot_t;
 static slot_t g_slots[W64_SENT_SLOTS];
+uint8_t g_w64_hle_fast[W64_SENT_SLOTS];
 static uint32_t g_nslots;
 static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint8_t classify_hle_fast(const char *name)
+{
+    if (!name) return W64_HLE_FAST_NONE;
+    if (!strcmp(name, "memset")) return W64_HLE_FAST_MEMSET;
+    if (!strcmp(name, "memcpy")) return W64_HLE_FAST_MEMCPY;
+    if (!strcmp(name, "memmove")) return W64_HLE_FAST_MEMMOVE;
+    if (!strcmp(name, "memcmp")) return W64_HLE_FAST_MEMCMP;
+    if (!strcmp(name, "sqrtf")) return W64_HLE_FAST_SQRTF;
+    if (!strcmp(name, "powf")) return W64_HLE_FAST_POWF;
+    if (!strcmp(name, "floorf")) return W64_HLE_FAST_FLOORF;
+    if (!strcmp(name, "ceilf")) return W64_HLE_FAST_CEILF;
+    if (!strcmp(name, "expf")) return W64_HLE_FAST_EXPF;
+    if (!strcmp(name, "logf")) return W64_HLE_FAST_LOGF;
+    if (!strcmp(name, "sinf")) return W64_HLE_FAST_SINF;
+    if (!strcmp(name, "cosf")) return W64_HLE_FAST_COSF;
+    if (!strcmp(name, "atan2f")) return W64_HLE_FAST_ATAN2F;
+    if (!strcmp(name, "fmodf")) return W64_HLE_FAST_FMODF;
+    if (!strcmp(name, "EnterCriticalSection") || !strcmp(name, "RtlEnterCriticalSection")) return W64_HLE_FAST_ENTER_CS;
+    if (!strcmp(name, "LeaveCriticalSection") || !strcmp(name, "RtlLeaveCriticalSection")) return W64_HLE_FAST_LEAVE_CS;
+    if (!strcmp(name, "AcquireSRWLockShared") || !strcmp(name, "RtlAcquireSRWLockShared")) return W64_HLE_FAST_ACQ_SRW_S;
+    if (!strcmp(name, "ReleaseSRWLockShared") || !strcmp(name, "RtlReleaseSRWLockShared")) return W64_HLE_FAST_REL_SRW_S;
+    if (!strcmp(name, "AcquireSRWLockExclusive") || !strcmp(name, "RtlAcquireSRWLockExclusive")) return W64_HLE_FAST_ACQ_SRW_X;
+    if (!strcmp(name, "ReleaseSRWLockExclusive") || !strcmp(name, "RtlReleaseSRWLockExclusive")) return W64_HLE_FAST_REL_SRW_X;
+    if (!strcmp(name, "WakeConditionVariable") || !strcmp(name, "RtlWakeConditionVariable")) return W64_HLE_FAST_WAKE_CV;
+    if (!strcmp(name, "WakeAllConditionVariable") || !strcmp(name, "RtlWakeAllConditionVariable")) return W64_HLE_FAST_WAKE_ALL_CV;
+    if (!strcmp(name, "GetCurrentThreadId")) return W64_HLE_FAST_GET_TID;
+    if (!strcmp(name, "QueryPerformanceCounter")) return W64_HLE_FAST_QPC;
+    if (!strcmp(name, "ldiv") || !strcmp(name, "div")) return W64_HLE_FAST_LDIV;
+    if (!strcmp(name, "asinf")) return W64_HLE_FAST_ASINF;
+    if (!strcmp(name, "acosf")) return W64_HLE_FAST_ACOSF;
+    if (!strcmp(name, "tanf")) return W64_HLE_FAST_TANF;
+    if (!strcmp(name, "atanf")) return W64_HLE_FAST_ATANF;
+    if (!strcmp(name, "fabsf")) return W64_HLE_FAST_FABSF;
+    if (!strcmp(name, "sqrt")) return W64_HLE_FAST_SQRT;
+    if (!strcmp(name, "sin")) return W64_HLE_FAST_SIN;
+    if (!strcmp(name, "cos")) return W64_HLE_FAST_COS;
+    if (!strcmp(name, "TlsGetValue")) return W64_HLE_FAST_TLS_GET;
+    if (!strcmp(name, "strcat_s")) return W64_HLE_FAST_STRCAT_S;
+    if (!strcmp(name, "strcpy_s")) return W64_HLE_FAST_STRCPY_S;
+    if (!strcmp(name, "strncpy_s")) return W64_HLE_FAST_STRNCPY_S;
+    if (!strcmp(name, "strlen")) return W64_HLE_FAST_STRLEN;
+    if (!strcmp(name, "wcslen")) return W64_HLE_FAST_WCSLEN;
+    if (!strcmp(name, "wcscpy_s")) return W64_HLE_FAST_WCSCPY_S;
+    if (!strcmp(name, "SwitchToThread")) return W64_HLE_FAST_YIELD;
+    return W64_HLE_FAST_NONE;
+}
 
 static void unimpl_import(CPU *c);
 
@@ -206,6 +276,7 @@ uint64_t w64_hostfn(const char *name, w64_fn fn)
     if (g_nslots >= W64_SENT_SLOTS) { pthread_mutex_unlock(&g_slot_mu); w64_fatal(NULL, "out of host-function slots"); }
     uint32_t i = g_nslots++;
     g_slots[i].fn = fn; g_slots[i].name = name; g_slots[i].dll = "host";
+    g_w64_hle_fast[i] = fn ? classify_hle_fast(name) : W64_HLE_FAST_NONE;
     pthread_mutex_unlock(&g_slot_mu);
     return HLE_SENTINEL(i);
 }
@@ -218,6 +289,7 @@ uint32_t w64_import_slot(const char *dll, const char *name)
     if (g_nslots >= W64_SENT_SLOTS) { pthread_mutex_unlock(&g_slot_mu); w64_fatal(NULL, "out of host-function slots"); }
     uint32_t i = g_nslots++;
     g_slots[i].fn = w64_find(dll, name); g_slots[i].name = name; g_slots[i].dll = dll;
+    g_w64_hle_fast[i] = g_slots[i].fn ? classify_hle_fast(name) : W64_HLE_FAST_NONE;
     pthread_mutex_unlock(&g_slot_mu);
     return i;
 }
@@ -241,8 +313,8 @@ const char *w64_hostfn_name(uint64_t va)
     return i < g_nslots ? g_slots[i].name : NULL;
 }
 
-static __thread uint64_t t_cur_slot;
-/* thread registry for the watchdog (W64_WATCH=<seconds>) and Boehm GC guest root scanning */
+#define DCACHE_SIZE 512u
+#define DCACHE_MASK (DCACHE_SIZE - 1u)
 typedef struct {
     _Atomic(CPU *) c;
     uint8_t *teb;
@@ -254,8 +326,16 @@ typedef struct {
 static treg_t g_threads[256];
 static atomic_int g_nthreads, g_gc_scanning;
 static int g_live_threads;
-static __thread treg_t *t_reg;
+typedef struct {
+    uint64_t cur_slot;
+    treg_t *reg;
+    struct { uint64_t va; void (*fn)(CPU *); } dcache[DCACHE_SIZE];
+} disp_tls_t;
+static __thread disp_tls_t t_disp;
+#define t_cur_slot (t_disp.cur_slot)
+#define t_reg      (t_disp.reg)
 const char *w64_current_hostfn(void) { return g_slots[t_cur_slot].name ? g_slots[t_cur_slot].name : "?"; }
+void w64_reset_prof_slot(void) { if (t_reg) t_reg->slot = -1; }
 /* Not implemented: by default log it (once per import) and return 0 like a failed call, so a
  * bring-up run shows every missing function it reaches; W64_HARD_IMPORTS=1 stops instead. */
 static void unimpl_import(CPU *c)
@@ -416,43 +496,62 @@ int w64_thread_resume(uint64_t tid)
 }
 CPU *w64_thread_cpu(uint64_t tid) { treg_t *t = treg_of(tid); return t ? t->c : NULL; }
 
+extern uint64_t g_w64_code_lo, g_w64_code_hi;
+
 void dispatch(CPU *c, uint64_t target)
 {
+    disp_tls_t *td = &t_disp;
     uint64_t k = target - HLE_BASE;
-    if (k < (uint64_t)W64_SENT_SLOTS * HLE_STRIDE) {
+    if (__builtin_expect(k < (uint64_t)W64_SENT_SLOTS * HLE_STRIDE, 0)) {
         uint64_t i = k / HLE_STRIDE;
         slot_t *s = &g_slots[i];
-        if (g_slot_stat) {
+        if (__builtin_expect(g_slot_stat != 0, 0)) {
             if (g_slot_stat < 0) { g_slot_stat = getenv("W64_GLSTAT") != NULL; if (g_slot_stat) g_slot_calls = calloc(W64_SENT_SLOTS, sizeof *g_slot_calls); }
             if (g_slot_calls) __atomic_fetch_add(&g_slot_calls[i], 1, __ATOMIC_RELAXED);
         }
-        if (w64_trace) w64_log("[imp] %s", s->name);
-        t_cur_slot = i;
+        if (__builtin_expect(w64_trace != 0, 0)) w64_log("[imp] %s", s->name);
+        td->cur_slot = i;
         if (!s->fn) { unimpl_import(c); return; }
-        if (t_reg) {
-            int64_t sv = t_reg->slot;
-            if (t_reg->suspend) w64_park();
-            t_reg->slot = (int64_t)i; s->fn(c); t_reg->slot = sv;
-            if (t_reg->suspend) w64_park();
+        treg_t *tr = td->reg;
+        if (tr) {
+            int64_t sv = tr->slot;
+            if (__builtin_expect(tr->suspend != 0, 0)) w64_park();
+            tr->slot = (int64_t)i; s->fn(c); tr->slot = sv;
+            if (__builtin_expect(tr->suspend != 0, 0)) w64_park();
         } else s->fn(c);
         return;
     }
     /* Fast path for native COM methods (DXVK D3D11/DXGI, ~17k calls/frame):
-     * host code never overlaps guest PE VAs, so check before probing the 8 MB guest hash table. */
-    if (w64_native_code(target)) {
+     * host code never overlaps guest PE VAs, so check inline before probing caches. */
+    if (__builtin_expect(
+            g_w64_code_hi != 0
+                ? ((target >= g_w64_code_lo && target < g_w64_code_hi) ||
+                   (g_w64_dxvk_code_hi != 0 && target >= g_w64_dxvk_code_lo && target < g_w64_dxvk_code_hi))
+                : w64_native_code(target), 0)) {
         static uint32_t ncslot = (uint32_t)-1;
-        if (ncslot == (uint32_t)-1) ncslot = w64_import_slot("native", "COM method");
-        t_cur_slot = ncslot;
-        if (t_reg) {
-            int64_t sv = t_reg->slot;
-            if (t_reg->suspend) w64_park();
-            t_reg->slot = (int64_t)ncslot; w64_native_call(c, target); t_reg->slot = sv;
-            if (t_reg->suspend) w64_park();
+        if (__builtin_expect(ncslot == (uint32_t)-1, 0)) ncslot = w64_import_slot("native", "COM method");
+        td->cur_slot = ncslot;
+        treg_t *tr = td->reg;
+        if (tr) {
+            int64_t sv = tr->slot;
+            if (__builtin_expect(tr->suspend != 0, 0)) w64_park();
+            tr->slot = (int64_t)ncslot; w64_native_call(c, target); tr->slot = sv;
+            if (__builtin_expect(tr->suspend != 0, 0)) w64_park();
         } else w64_native_call(c, target);
         return;
     }
+    uint32_t dci = (uint32_t)((target >> 4) ^ (target >> 13)) & DCACHE_MASK;
+    if (__builtin_expect(td->dcache[dci].va == target, 1)) {
+        td->dcache[dci].fn(c);
+        return;
+    }
     void (*fn)(CPU *) = ht_lookup(target);
-    if (fn) { fn(c); return; }
+    if (__builtin_expect(fn != NULL, 1)) {
+        td->dcache[dci].va = target;
+        td->dcache[dci].fn = fn;
+        fn(c);
+        return;
+    }
     /* An import/dynapi thunk (`jmp [rip+disp]`) that is only ever used through
      * its address never made it into the catalog: follow the pointer. */
     w64_module_t *tm = w64_module_by_va(target);
@@ -632,11 +731,12 @@ void w64_gc_push_guest_roots(void (*push_fn)(void *lo, void *hi))
         CPU *c = atomic_load_explicit(&g_threads[i].c, memory_order_acquire);
         if (!c) continue;
         push_fn((void *)&c->rax, (void *)(&c->r15 + 1));
+        push_fn((void *)&c->xmm[0], (void *)(&c->xmm[15] + 1));
         uint64_t lo = g_threads[i].stk_lo;
         uint64_t hi = g_threads[i].stk_hi;
         uint64_t sp = c->rsp;
         if (lo && hi && sp >= lo && sp <= hi) {
-            uint64_t bot = (sp >= lo + 256) ? (sp - 256) : lo;
+            uint64_t bot = (sp >= lo + 8192) ? (sp - 8192) : lo;
             bot &= ~(uint64_t)7;
             if (bot < hi) push_fn((void *)(uintptr_t)bot, (void *)(uintptr_t)hi);
         }
@@ -652,10 +752,33 @@ uint64_t w64_thread_id(void) { return w64_teb ? rd64((uint64_t)(uintptr_t)w64_te
 /* ------------------------------------------------------------------ host -> guest */
 #define W64_RET_MAGIC 0x00000000E5E2FFF0ull
 
+void w64_cpu_save(CPU *c, w64_cpu_saved_t *s)
+{
+    s->rbx = c->rbx; s->rbp = c->rbp; s->rsi = c->rsi; s->rdi = c->rdi;
+    s->r12 = c->r12; s->r13 = c->r13; s->r14 = c->r14; s->r15 = c->r15;
+    s->rsp = c->rsp; s->rip = c->rip;
+    memcpy(s->xmm, &c->xmm[6], sizeof(XMM) * 10);
+    s->slot = t_reg ? t_reg->slot : -1;
+}
+
+void w64_cpu_restore(CPU *c, const w64_cpu_saved_t *s)
+{
+    c->rbx = s->rbx; c->rbp = s->rbp; c->rsi = s->rsi; c->rdi = s->rdi;
+    c->r12 = s->r12; c->r13 = s->r13; c->r14 = s->r14; c->r15 = s->r15;
+    c->rsp = s->rsp; c->rip = s->rip;
+    memcpy(&c->xmm[6], s->xmm, sizeof(XMM) * 10);
+    if (t_reg) t_reg->slot = s->slot;
+}
+
 uint64_t w64_callv_fn(CPU *c, w64_fn host_fn, uint64_t fn, int n, const uint64_t *args, unsigned float_mask)
 {
-    uint64_t save_rsp = c->rsp, save_rip = c->rip;
-    uint64_t sp = (c->rsp - 0x40) & ~15ull;
+    /* Fast save of rsp/rip/slot only (24 bytes vs 280 bytes): Win64 callees already preserve
+     * rbx..r15 & xmm[6..15] on normal return, and mono_raise_exception() unwinds past here
+     * straight back to w_mono_runtime_invoke*() which saves/restores the full Win64 state. */
+    uint64_t saved_rsp = c->rsp;
+    uint64_t saved_rip = c->rip;
+    int64_t saved_slot = t_reg ? t_reg->slot : -1;
+    uint64_t sp = (saved_rsp - 0x40) & ~15ull;
     int nst = n > 4 ? n - 4 : 0;
     sp -= (uint64_t)(0x20 + 8 * nst);
     sp &= ~15ull;
@@ -667,15 +790,16 @@ uint64_t w64_callv_fn(CPU *c, w64_fn host_fn, uint64_t fn, int n, const uint64_t
     }
     c->rsp = sp;
     push64(c, W64_RET_MAGIC);
-    int64_t sv_slot = -1;
-    if (t_reg) { sv_slot = t_reg->slot; t_reg->slot = -1; }
+    if (t_reg) t_reg->slot = -1;
     if (host_fn) host_fn(c); else dispatch(c, fn);
-    if (t_reg) t_reg->slot = sv_slot;
-    if (c->rsp != sp)
+    if (__builtin_expect(c->rsp != sp, 0))
         w64_log("[call] %#llx returned with rsp off by %lld", (unsigned long long)fn, (long long)(c->rsp - sp));
-    c->rsp = save_rsp;
-    c->rip = save_rip;
-    return c->rax;
+    uint64_t ret = c->rax;
+    c->rsp = saved_rsp;
+    c->rip = saved_rip;
+    if (t_reg) t_reg->slot = saved_slot;
+    c->rax = ret;
+    return ret;
 }
 
 uint64_t w64_callv(CPU *c, uint64_t fn, int n, const uint64_t *args, unsigned float_mask)
@@ -828,15 +952,61 @@ static int is_o0_va(uint64_t va)
 {
     return (va >= 0x140237E10ull && va <= 0x1402A6830ull);
 }
+extern void w64_mono_gc_stats(int64_t *used_out, int64_t *heap_out) __attribute__((weak));
+
+static long read_sysfs_long(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    long v = -1;
+    if (fscanf(f, "%ld", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+static void log_sys_snapshot(void)
+{
+    long rss_kb = 0, swap_kb = 0, thr_cnt = 0;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, "VmRSS:", 6)) sscanf(line + 6, "%ld", &rss_kb);
+            else if (!strncmp(line, "VmSwap:", 7)) sscanf(line + 7, "%ld", &swap_kb);
+            else if (!strncmp(line, "Threads:", 8)) sscanf(line + 8, "%ld", &thr_cnt);
+        }
+        fclose(f);
+    }
+    int64_t gc_used = -1, gc_heap = -1;
+    if (w64_mono_gc_stats) w64_mono_gc_stats(&gc_used, &gc_heap);
+    long c0 = read_sysfs_long("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+    long c2 = read_sysfs_long("/sys/devices/system/cpu/cpu2/cpufreq/scaling_cur_freq");
+    long c7 = read_sysfs_long("/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq");
+    long tz = read_sysfs_long("/sys/class/thermal/thermal_zone0/temp");
+    char extra[160] = "";
+    size_t pos = 0;
+    if (c0 > 0 || c2 > 0 || c7 > 0)
+        pos += (size_t)snprintf(extra + pos, sizeof extra - pos, " | cpu_mhz=%ld/%ld/%ld",
+                                c0 > 0 ? c0 / 1000 : -1, c2 > 0 ? c2 / 1000 : -1, c7 > 0 ? c7 / 1000 : -1);
+    if (tz > 0)
+        snprintf(extra + pos, sizeof extra - pos, " | temp=%.1fC", tz > 1000 ? tz / 1000.0 : (double)tz);
+    w64_log("[sys] rss=%ldMB swap=%ldMB threads=%ld | mono_gc=%lld/%lldMB%s",
+            rss_kb >> 10, swap_kb >> 10, thr_cnt,
+            (long long)(gc_used >= 0 ? (gc_used >> 20) : -1),
+            (long long)(gc_heap >= 0 ? (gc_heap >> 20) : -1),
+            extra);
+}
+
 static void *profiler(void *arg)
 {
-    /* every 10 s: top ACTIVE guest functions and host imports (excluding idle wait imports)
-     * plus active-sample breakdown per thread AND main-thread-only top 20 ([prof-main]). */
+    /* Lightweight 250 Hz sampling profiler (dumps every 30 s): top ACTIVE guest functions &
+     * host imports (excluding idle waits), per-thread active %, main-thread top 15, Mono icalls,
+     * and process/GC/CPU/thermal snapshot ([sys]). */
     (void)arg;
     uint64_t last = w64_now_ns(), total = 0, active = 0, o0_hits = 0, main_act = 0, main_o0 = 0;
     uint64_t thr_act[256] = { 0 }, thr_tot[256] = { 0 };
     for (;;) {
-        usleep(1000);
+        usleep(4000);
         pthread_mutex_lock(&g_slot_mu);
         for (int i = 0; i < g_nthreads; i++) {
             treg_t *t = &g_threads[i];
@@ -861,7 +1031,7 @@ static void *profiler(void *arg)
             if (i == 0) { prof_add_tab(g_prof_main, f); main_act++; if (o0) main_o0++; }
         }
         pthread_mutex_unlock(&g_slot_mu);
-        if (w64_now_ns() - last > 10000000000ull) {
+        if (w64_now_ns() - last > 30000000000ull) {
             last = w64_now_ns();
             uint64_t top[25] = { 0 }, topn[25] = { 0 };
             for (int h = 0; h < PROF_N; h++) {
@@ -872,38 +1042,39 @@ static void *profiler(void *arg)
                         top[k] = g_prof[h].va; topn[k] = g_prof[h].n; break;
                     }
             }
-            w64_log("[prof] %llu active / %llu total samples (%d live threads, O0=%.1f%%, main_O0=%.1f%%)",
+            log_sys_snapshot();
+            w64_log("[prof] %llu active / %llu total samples (%d live threads, O1_o0list=%.1f%%, main_O1=%.1f%%)",
                     (unsigned long long)active, (unsigned long long)total, g_live_threads,
                     100.0 * (double)o0_hits / (double)(active ? active : 1),
                     100.0 * (double)main_o0 / (double)(main_act ? main_act : 1));
             for (int i = 0; i < g_nthreads; i++) {
-                if (thr_act[i] >= 500)
+                if (thr_tot[i] && thr_act[i] * 10 >= thr_tot[i])
                     w64_log("[prof-thr] idx=%d tid=%#llx active=%llu/%llu (%.0f%%)",
                             i, (unsigned long long)g_threads[i].tid, (unsigned long long)thr_act[i],
-                            (unsigned long long)thr_tot[i], 100.0 * (double)thr_act[i] / (double)(thr_tot[i] ? thr_tot[i] : 1));
+                            (unsigned long long)thr_tot[i], 100.0 * (double)thr_act[i] / (double)thr_tot[i]);
             }
             for (int k = 0; k < 15 && top[k]; k++) {
                 uint64_t va = top[k];
                 const char *nm = NULL;
                 if (va >= HLE_SENTINEL(0) && va < HLE_SENTINEL(W64_SENT_SLOTS)) nm = g_slots[(va - HLE_SENTINEL(0)) / 8].name;
                 w64_log("[prof] %5.1f%% %#llx %s%s", 100.0 * (double)topn[k] / (double)(active ? active : 1),
-                        (unsigned long long)va, nm ? nm : "", (!nm && is_o0_va(va)) ? "[O0]" : "");
+                        (unsigned long long)va, nm ? nm : "", (!nm && is_o0_va(va)) ? "[O1]" : "");
             }
-            uint64_t mtop[20] = { 0 }, mtopn[20] = { 0 };
+            uint64_t mtop[15] = { 0 }, mtopn[15] = { 0 };
             for (int h = 0; h < PROF_N; h++) {
                 if (!g_prof_main[h].va) continue;
-                for (int k = 0; k < 20; k++)
+                for (int k = 0; k < 15; k++)
                     if (g_prof_main[h].n > mtopn[k]) {
-                        memmove(&mtop[k + 1], &mtop[k], (19 - k) * 8); memmove(&mtopn[k + 1], &mtopn[k], (19 - k) * 8);
+                        memmove(&mtop[k + 1], &mtop[k], (14 - k) * 8); memmove(&mtopn[k + 1], &mtopn[k], (14 - k) * 8);
                         mtop[k] = g_prof_main[h].va; mtopn[k] = g_prof_main[h].n; break;
                     }
             }
-            for (int k = 0; k < 20 && mtop[k]; k++) {
+            for (int k = 0; k < 15 && mtop[k]; k++) {
                 uint64_t va = mtop[k];
                 const char *nm = NULL;
                 if (va >= HLE_SENTINEL(0) && va < HLE_SENTINEL(W64_SENT_SLOTS)) nm = g_slots[(va - HLE_SENTINEL(0)) / 8].name;
                 w64_log("[prof-main] %5.1f%% %#llx %s%s", 100.0 * (double)mtopn[k] / (double)(main_act ? main_act : 1),
-                        (unsigned long long)va, nm ? nm : "", (!nm && is_o0_va(va)) ? "[O0]" : "");
+                        (unsigned long long)va, nm ? nm : "", (!nm && is_o0_va(va)) ? "[O1]" : "");
             }
             { extern void w64_mono_tramp_prof_dump(void); w64_mono_tramp_prof_dump(); }
             memset(g_prof, 0, sizeof g_prof);
@@ -920,7 +1091,7 @@ int g_w64_prof_enabled;
 
 int w64_run_entry(void)
 {
-    if (getenv("W64_PROF")) { g_w64_prof_enabled = 1; pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
+    if (getenv("W64_PROF") && atoi(getenv("W64_PROF")) != 0) { g_w64_prof_enabled = 1; pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
     if (getenv("W64_WATCH")) { pthread_t th; pthread_create(&th, NULL, watchdog, (void *)(intptr_t)atoi(getenv("W64_WATCH"))); }
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);

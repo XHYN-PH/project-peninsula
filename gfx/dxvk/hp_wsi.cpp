@@ -34,7 +34,7 @@
 
 namespace {
 std::mutex g_mu;
-uint32_t g_screen_w = 1280, g_screen_h = 720;
+uint32_t g_screen_w = 1280, g_screen_h = 720, g_screen_hz = 60;
 uint32_t g_buf_w = 0, g_buf_h = 0;
 HWND g_handle = nullptr;
 uintptr_t g_generation = 0x1000;
@@ -58,6 +58,7 @@ bool have_target() {
 
 extern "C" {
 void hp_wsi_get_screen(uint32_t* w, uint32_t* h) { std::lock_guard<std::mutex> l(g_mu); if (w) *w = g_screen_w; if (h) *h = g_screen_h; }
+void hp_wsi_set_hz(uint32_t hz) { std::lock_guard<std::mutex> l(g_mu); g_screen_hz = (hz >= 24 && hz <= 240) ? hz : 60; }
 void* hp_wsi_window_handle(void) { std::lock_guard<std::mutex> l(g_mu); return g_handle; }
 
 #ifdef __ANDROID__
@@ -176,6 +177,10 @@ void DxvkPlatformExts::initInstanceExtensions() {}
 void DxvkPlatformExts::initDeviceExtensions(const DxvkInstance*) {}
 }
 
+#ifdef __ANDROID__
+extern "C" PFN_vkGetInstanceProcAddr hp_vk_get_instance_proc_addr(void);
+#endif
+
 namespace dxvk::wsi {
 
 VkResult createSurface(HWND window, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR* surface) {
@@ -183,7 +188,8 @@ VkResult createSurface(HWND window, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR*
     if (!have_target()) return VK_ERROR_SURFACE_LOST_KHR;
 #ifdef __ANDROID__
     (void)window;
-    auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(vkGetInstanceProcAddr(vki->instance(), "vkCreateAndroidSurfaceKHR"));
+    auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+        ::hp_vk_get_instance_proc_addr()(vki->instance(), "vkCreateAndroidSurfaceKHR"));
     if (!create) return VK_ERROR_EXTENSION_NOT_PRESENT;
     VkAndroidSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     info.window = g_window;
@@ -211,7 +217,7 @@ bool getDesktopCoordinates(HMONITOR h, RECT* r) {
 }
 bool getCurrentDisplayMode(HMONITOR h, WsiMode* m) {
     if (h != monitor() || !m) return false;
-    std::lock_guard<std::mutex> l(g_mu); *m = {g_screen_w, g_screen_h, {60, 1}, 32, false}; return true;
+    std::lock_guard<std::mutex> l(g_mu); *m = {g_screen_w, g_screen_h, {g_screen_hz, 1}, 32, false}; return true;
 }
 bool getDesktopDisplayMode(HMONITOR h, WsiMode* m) { return getCurrentDisplayMode(h, m); }
 extern "C" int w64_user32_mode(int i, int* w, int* h);   // runtime/src/user32.c: the same list as EnumDisplaySettings
@@ -219,7 +225,8 @@ bool getDisplayMode(HMONITOR h, uint32_t i, WsiMode* m) {
     if (h != monitor() || !m) return false;
     int w = 0, hh = 0;
     if (!w64_user32_mode((int)i, &w, &hh)) return false;
-    *m = {(uint32_t)w, (uint32_t)hh, {60, 1}, 32, false};
+    uint32_t hz; { std::lock_guard<std::mutex> l(g_mu); hz = g_screen_hz; }
+    *m = {(uint32_t)w, (uint32_t)hh, {hz, 1}, 32, false};
     return true;
 }
 void getWindowSize(HWND window, uint32_t* w, uint32_t* h) {

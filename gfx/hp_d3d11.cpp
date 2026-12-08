@@ -16,10 +16,84 @@
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
 #include <atomic>
+#include <cstdarg>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include "hp_dxvk_api.h"
 
+#ifdef HP_DXVK_PLUGIN
+#include <dlfcn.h>
+#include <vulkan/vulkan.h>
+static hp_host_api_t g_host;
+extern "C" {
+char w64_userdir[1024];
+void dxvkAndroidSetInstanceProcAddr(void* entry) __attribute__((weak));
+void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
+void* hp_wsi_set_window(void* window);
+int hp_wsi_has_window(void);
+void hp_wsi_set_screen(uint32_t w, uint32_t h);
+void hp_wsi_set_hz(uint32_t hz);
+void hp_wsi_pause(int paused, int wait_ms);
+void* hp_wsi_host_open(uint32_t w, uint32_t h);
+void* hp_wsi_window_handle(void);
+void hp_wsi_present_begin(void);
+void hp_wsi_present_end(void);
+
+PFN_vkGetInstanceProcAddr hp_vk_get_instance_proc_addr(void) {
+    if (g_host.vk_gipa) return reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_host.vk_gipa);
+    static PFN_vkGetInstanceProcAddr s_fallback = nullptr;
+    if (!s_fallback) {
+        void* h = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+        if (h) s_fallback = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(h, "vkGetInstanceProcAddr"));
+    }
+    return s_fallback;
+}
+void w64_log(const char* fmt, ...) {
+    if (!g_host.log_line) return;
+    char buf[1536];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    g_host.log_line(buf);
+}
+void hp_dxvk_log(int level, const char* line) {
+    if (g_host.dxvk_log) g_host.dxvk_log(level, line);
+}
+void* hp_dxvk_sem_create(uint32_t initial, uint32_t max) {
+    return g_host.sem_create ? g_host.sem_create(initial, max) : nullptr;
+}
+void hp_dxvk_sem_release(void* h) {
+    if (g_host.sem_release) g_host.sem_release(h);
+}
+void hp_dxvk_event_set(void* h) {
+    if (g_host.sem_release) g_host.sem_release(h);
+}
+void hp_dxvk_handle_close(void* h) {
+    if (g_host.handle_close) g_host.handle_close(h);
+}
+void w64_sem_release(uint64_t h) {
+    if (g_host.sem_release) g_host.sem_release(reinterpret_cast<void*>(uintptr_t(h)));
+}
+int w64_user32_mode(int i, int* w, int* h) {
+    return g_host.user32_mode ? g_host.user32_mode(i, w, h) : 0;
+}
+uint64_t w64_qpc(void) {
+    return g_host.qpc ? g_host.qpc() : 0;
+}
+int hp_rp_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char* e = std::getenv("HP_RP_MODE");
+        m = (e && *e) ? std::atoi(e) : 0;
+        w64_log("[d3d11] render-target change: %s", m == 2 ? "flush" : m == 1 ? "barrier" : "DXVK default");
+    }
+    return m;
+}
+const char* hp_userdir(void) { return w64_userdir; }
+}
+#else
 extern "C" {
 void w64_log(const char* fmt, ...);
 void* hp_wsi_host_open(uint32_t w, uint32_t h);
@@ -28,6 +102,7 @@ void hp_wsi_present_begin(void);
 void hp_wsi_present_end(void);
 void w64_sem_release(uint64_t h);
 }
+#endif
 
 extern "C" HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
     const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
@@ -476,15 +551,44 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::CSSetShader), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CSSetConstantBuffers), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::FinishCommandList), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::ExecuteCommandList), NK_REG4 },
+        { vidx(&ID3D11DeviceContext1::DiscardView), NK_REG4 },
+        { vidx(&ID3D11DeviceContext1::DiscardResource), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::Begin), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::End), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::ClearUnorderedAccessViewUint), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::ClearUnorderedAccessViewFloat), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::GenerateMips), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::ClearState), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::SetPredication), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::SOSetTargets), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::CopyStructureCount), NK_REG4 },
         { vidx(&ID3D11DeviceContext::Map), NK_REG8 },
         { vidx(&ID3D11DeviceContext::IASetVertexBuffers), NK_REG8 },
         { vidx(&ID3D11DeviceContext::DrawIndexedInstanced), NK_REG8 },
         { vidx(&ID3D11DeviceContext::DrawInstanced), NK_REG8 },
         { vidx(&ID3D11DeviceContext::UpdateSubresource), NK_REG8 },
+        { vidx(&ID3D11DeviceContext1::UpdateSubresource1), NK_REG8 },
         { vidx(&ID3D11DeviceContext1::VSSetConstantBuffers1), NK_REG8 },
         { vidx(&ID3D11DeviceContext1::PSSetConstantBuffers1), NK_REG8 },
+        { vidx(&ID3D11DeviceContext1::CSSetConstantBuffers1), NK_REG8 },
+        { vidx(&ID3D11DeviceContext1::GSSetConstantBuffers1), NK_REG8 },
+        { vidx(&ID3D11DeviceContext1::HSSetConstantBuffers1), NK_REG8 },
+        { vidx(&ID3D11DeviceContext1::DSSetConstantBuffers1), NK_REG8 },
+        { vidx(&ID3D11DeviceContext::CSSetUnorderedAccessViews), NK_REG8 },
+        { vidx(&ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews), NK_REG8 },
+        { vidx(&ID3D11DeviceContext::GetData), NK_REG8 },
+        { vidx(&ID3D11DeviceContext::ResolveSubresource), NK_REG8 },
+        { vidx(&ID3D11DeviceContext1::ClearView), NK_REG8 },
     };
     if ((k = probe<ID3D11DeviceContext1>(self, fn, ctx_fast, (int)(sizeof ctx_fast / sizeof ctx_fast[0])))) return k;
+    /* IUnknown methods (QueryInterface, AddRef, Release) on any D3D11/DXGI COM object: <=3 args */
+    void** vt = *reinterpret_cast<void***>(self);
+    if (vt && (reinterpret_cast<uint64_t>(vt[0]) == fn ||
+               reinterpret_cast<uint64_t>(vt[1]) == fn ||
+               reinterpret_cast<uint64_t>(vt[2]) == fn))
+        return NK_REG4;
     return NK_GENERIC;
 }
 
@@ -566,14 +670,28 @@ static uint64_t mono_us() {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000ull;
 }
+#ifndef HP_DXVK_PLUGIN
 extern "C" uint32_t g_w64_com_calls;
 extern "C" uint32_t g_w64_tramp_calls;
+#endif
 extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t sync, uint32_t flags, const void* params) {
     static int sync_ovr = -2;
     if (sync_ovr == -2) { const char* e = getenv("HP_SYNC_INTERVAL"); sync_ovr = e && *e ? atoi(e) : -1; }
     if (sync_ovr >= 0) sync = (uint32_t)sync_ovr;
+    static int fps_cap = -1;
+    static uint64_t cap_us = 0;
+    if (fps_cap < 0) {
+        const char* e = getenv("HP_FPS_CAP");
+        fps_cap = (e && *e) ? atoi(e) : 0;
+        if (fps_cap > 0 && fps_cap <= 240) {
+            cap_us = 1000000ull / (uint64_t)fps_cap;
+            w64_log("[dxgi] FPS cap enabled: %d fps (%llu us/frame)", fps_cap, (unsigned long long)cap_us);
+        } else {
+            fps_cap = 0; cap_us = 0;
+        }
+    }
     int st = stutter_on();
-    uint64_t pt0 = st ? mono_us() : 0;
+    uint64_t pt0 = (st || cap_us) ? mono_us() : 0;
     hp_wsi_present_begin();
     HRESULT hr;
     if (kind == NK_PRESENT1)
@@ -581,6 +699,40 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     else
         hr = reinterpret_cast<HRESULT (*)(void*, UINT, UINT)>(fn)(self, sync, flags);
     hp_wsi_present_end();
+    uint64_t pt_pres_end = mono_us();
+#ifdef HP_DXVK_PLUGIN
+    if (g_host.adpf_report_frame && !(flags & DXGI_PRESENT_TEST)) {
+        static uint64_t s_adpf_prev_us = 0;
+        if (s_adpf_prev_us && pt_pres_end > s_adpf_prev_us) {
+            int64_t act_ns = (int64_t)(pt_pres_end - s_adpf_prev_us) * 1000LL;
+            int64_t tgt_ns = cap_us ? (int64_t)cap_us * 1000LL : 16666667LL;
+            g_host.adpf_report_frame(act_ns, tgt_ns);
+        }
+        s_adpf_prev_us = pt_pres_end;
+    }
+#endif
+    if (cap_us && !(flags & DXGI_PRESENT_TEST)) {
+        static uint64_t next_frame_us = 0;
+        uint64_t now = pt_pres_end;
+        if (!next_frame_us || now >= next_frame_us + cap_us) {
+            next_frame_us = now + cap_us;
+        } else if (now < next_frame_us) {
+            uint64_t rem = next_frame_us - now;
+            if (rem > 600ull) {
+                uint64_t slp = rem - 300ull;
+                struct timespec ts = { (time_t)(slp / 1000000ull), (long)((slp % 1000000ull) * 1000ull) };
+                nanosleep(&ts, nullptr);
+            }
+            while (mono_us() < next_frame_us) {
+#if defined(__aarch64__)
+                __asm__ __volatile__("yield" ::: "memory");
+#endif
+            }
+            next_frame_us += cap_us;
+        } else {
+            next_frame_us += cap_us;
+        }
+    }
     uint64_t pt1 = st ? mono_us() : 0;
     static unsigned long n, bad;
     n++;
@@ -601,7 +753,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
         w_gp_n += gp_n; w_gp_us += gp_us; w_cp_n += cp_n; w_cp_us += cp_us; w_sp_n += sp_n; w_sp_us += sp_us;
         if (prev_t) {
             float dt = (float)(pt1 - prev_t) / 1000.0f;
-            float pr = (float)(pt1 - pt0) / 1000.0f;
+            float pr = (float)(pt_pres_end - pt0) / 1000.0f;
             int bi = dt < 20 ? 0 : dt < 30 ? 1 : dt < 45 ? 2 : dt < 80 ? 3 : dt < 150 ? 4 : 5;
             bkt[bi]++;
             if (dt >= 45.0f) {
@@ -617,8 +769,13 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
             if (dti == 150) {
                 std::sort(dts, dts + 150);
                 std::sort(prs, prs + 150);
-                uint32_t com_n = __atomic_exchange_n(&g_w64_com_calls, 0, __ATOMIC_RELAXED);
-                uint32_t tr_n = __atomic_exchange_n(&g_w64_tramp_calls, 0, __ATOMIC_RELAXED);
+                uint32_t com_n = 0, tr_n = 0;
+#ifdef HP_DXVK_PLUGIN
+                if (g_host.exchange_counters) g_host.exchange_counters(&com_n, &tr_n);
+#else
+                com_n = __atomic_exchange_n(&g_w64_com_calls, 0, __ATOMIC_RELAXED);
+                tr_n = __atomic_exchange_n(&g_w64_tramp_calls, 0, __ATOMIC_RELAXED);
+#endif
                 w64_log("[stutter] 150f sync=%u p50=%.1f p95=%.1f p99=%.1f max=%.1f ms (pres p50=%.1f avg=%.1f) | com=%u/f tramp=%u/f | <20:%u 20-30:%u 30-45:%u 45-80:%u 80-150:%u >150:%u | gp=%u(%.0fms) cp=%u(%.0fms) susp=%u(%.0fms)",
                         sync, dts[75], dts[142], dts[148], dts[149], prs[75], pr_sum / 150.0, com_n / 150u, tr_n / 150u,
                         bkt[0], bkt[1], bkt[2], bkt[3], bkt[4], bkt[5],
@@ -647,3 +804,43 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     }
     return hr;
 }
+
+#ifdef HP_DXVK_PLUGIN
+static void hp_plugin_bind_host(const hp_host_api_t* host) {
+    if (!host) return;
+    g_host = *host;
+    if (host->userdir) std::snprintf(w64_userdir, sizeof w64_userdir, "%s", host->userdir);
+    if (host->vk_gipa && dxvkAndroidSetInstanceProcAddr) {
+        dxvkAndroidSetInstanceProcAddr(host->vk_gipa);
+    }
+}
+static void hp_plugin_save_pipeline_cache(void) {
+    if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
+}
+static const hp_dxvk_backend_t g_hp_backend = {
+#ifdef HP_DXVK_VER_269
+    "2.6.9-gplall",
+#else
+    "1.9.2",
+#endif
+    hp_plugin_bind_host,
+    hp_wsi_set_window,
+    hp_wsi_has_window,
+    hp_wsi_set_screen,
+    hp_wsi_set_hz,
+    hp_wsi_pause,
+    hp_plugin_save_pipeline_cache,
+    hp_present_count,
+    hp_stutter_add_susp,
+    hp_native_classify,
+    hp_native_desc_call,
+    hp_native_trace,
+    hp_native_present,
+    hp_d3d11_create_device,
+    hp_dxgi_create_factory,
+    reinterpret_cast<void*>(&hp_native_present),
+};
+extern "C" __attribute__((visibility("default"))) const hp_dxvk_backend_t* hp_dxvk_get_backend(void) {
+    return &g_hp_backend;
+}
+#endif

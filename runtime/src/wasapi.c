@@ -79,6 +79,7 @@ typedef struct {
     uint8_t *stage; size_t stage_n; int staged;     /* GetBuffer across the ring's end */
     pthread_mutex_t mu;
     float volume, peak;
+    int had_audio;
 } client_t;
 #define MAX_WASAPI_CLIENTS 16
 static client_t *g_clients[MAX_WASAPI_CLIENTS];
@@ -384,7 +385,7 @@ static void *master_pump_thread(void *arg)
     const uint32_t tick_ns = 5000000u;                             /* 5 ms cadence */
     const int ceil_queued = RATE / 10;                             /* 100 ms = 4800 frames DAC lock */
     const int target_queued = (RATE * 7) / 100;                    /* 70 ms = 3360 frames smooth cushion */
-    const int wait_floor = (RATE * 4) / 100;                       /* 40 ms = 1920 frames safe to wait for refill */
+    const int wait_floor = RATE / 50;                              /* 20 ms = 960 frames safe to wait for refill */
     const int low_queued = RATE / 50;                              /* 20 ms = 960 frames telemetry */
     float mix[CH * 480];
     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
@@ -422,8 +423,8 @@ static void *master_pump_thread(void *arg)
                  * only while filling the 70 ms SDL3 cushion — never burst-draining FMOD's ring. */
                 uint32_t n = (have_sink && q < target_queued) ? max_step : tick_frames;
 
-                /* If SDL3 still has >= 40 ms buffered, wait 5 ms when any actively-writing client
-                 * temporarily has < n frames, avoiding even a single 5 ms partial-read dip. */
+                /* If SDL3 still has >= 20 ms buffered, wait 5 ms when any actively-writing audio client
+                 * temporarily has < n frames, avoiding even a single 5 ms partial-read dip/pop. */
                 int should_wait = 0;
                 if (have_sink && q >= wait_floor) {
                     uint64_t now_u = w64_now_ns();
@@ -431,10 +432,11 @@ static void *master_pump_thread(void *arg)
                         client_t *cl = cls[k];
                         if (!cl->started) continue;
                         pthread_mutex_lock(&cl->mu);
-                        int active = cl->last_write_ns && (now_u - cl->last_write_ns < 200000000ull);
+                        int active = cl->last_write_ns && (now_u - cl->last_write_ns < 250000000ull);
                         uint32_t f = cl->fill;
+                        int aud = cl->had_audio;
                         pthread_mutex_unlock(&cl->mu);
-                        if (active && f < n) { should_wait = 1; break; }
+                        if (active && f < n && (aud || ncls == 1)) { should_wait = 1; break; }
                     }
                 }
 
@@ -470,6 +472,7 @@ static void *master_pump_thread(void *arg)
                             mix[2 * i + 1] += r;
                         }
                         cl->peak = cpeak;
+                        if (cpeak > 0.0001f) cl->had_audio = 1;
                         cl->rd = (cl->rd + take) % cl->buf_frames;
                         cl->fill -= take;
                         cl->played += take;

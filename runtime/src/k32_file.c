@@ -279,9 +279,28 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
 }
 
 extern uint16_t w64_xinput_buttons(int idx);
+extern void w64_sem_release(uint64_t h);
 static uint64_t g_hid_buf;
 static uint32_t g_hid_len;
 static uint32_t g_hid_last_btn = 0x10000u;
+
+static void log_missing_asset(const char *win, const char *host, uint32_t err)
+{
+    if (!strstr(host, "TheForest_Data")) return;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static char seen[64][192];
+    static int nseen;
+    pthread_mutex_lock(&mu);
+    int dup = 0;
+    for (int i = 0; i < nseen; i++) {
+        if (!strcmp(seen[i], host)) { dup = 1; break; }
+    }
+    if (!dup && nseen < 64) {
+        snprintf(seen[nseen++], sizeof seen[0], "%s", host);
+    }
+    pthread_mutex_unlock(&mu);
+    if (!dup) w64_log("[file-miss] %s -> %s (err=%u)", win, host, err);
+}
 
 static void CreateFileW_(CPU *c)
 {
@@ -299,15 +318,18 @@ static void CreateFileW_(CPU *c)
     static int ftrace = -1;
     if (ftrace < 0) ftrace = getenv("W64_FILES") != NULL;
     if (ftrace) w64_log("[file] CreateFileW %s acc %#x disp %u -> %#llx", u, AU(1), AU(4), (unsigned long long)h);
-    else if (h == INVALID_HANDLE && w64_trace) w64_log("[file] CreateFileW %s (%s) failed %u", u, p, w64_get_last_error());
+    else if (h == INVALID_HANDLE && AU(4) == 3) log_missing_asset(u, p, w64_get_last_error());
     free(u);
     RET(h);
 }
 static void CreateFileA_(CPU *c)
 {
     char p[1024];
-    w64_host_path(AS(0), p, sizeof p);
-    RET(open_file(p, AU(1), AU(4), AU(5)));
+    const char *u = AS(0);
+    w64_host_path(u, p, sizeof p);
+    uint64_t h = open_file(p, AU(1), AU(4), AU(5));
+    if (h == INVALID_HANDLE && AU(4) == 3) log_missing_asset(u, p, w64_get_last_error());
+    RET(h);
 }
 
 static void ReadFile_(CPU *c)
@@ -325,7 +347,11 @@ static void ReadFile_(CPU *c)
     if (ov) {
         off_t off = (off_t)(rd32(ov + 16) | ((uint64_t)rd32(ov + 20) << 32));
         n = pread(o->fd, AP(1), AU(2), off);
-        if (n >= 0) { wr64(ov, 0); wr64(ov + 8, (uint64_t)n); }
+        if (n >= 0) {
+            wr64(ov, 0); wr64(ov + 8, (uint64_t)n);
+            uint64_t hev = rd64(ov + 24);
+            if (hev) w64_sem_release(hev);
+        }
     } else {
         n = read(o->fd, AP(1), AU(2));
     }

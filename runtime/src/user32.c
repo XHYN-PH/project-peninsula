@@ -27,6 +27,7 @@ static void screen_init(void)
     if (s) sscanf(s, "%dx%d", &g_sw, &g_sh);
 }
 void w64_user32_set_screen(int w, int h) { screen_init(); g_sw = w; g_sh = h; }
+void w64_user32_set_hz(int hz) { screen_init(); if (hz >= 24 && hz <= 240) g_hz = hz; }
 
 /* ------------------------------------------------------------------ classes + windows */
 typedef struct { uint16_t atom; char name[128]; uint64_t wndproc; int extra; } wclass_t;
@@ -981,6 +982,51 @@ void w64_user32_key(int vk, int down)
     uint64_t lp = 1 | ((uint64_t)(vk_to_sc(vk) & 0xFF) << 16) | ((vk_to_sc(vk) & 0xE000) ? (1ull << 24) : 0) | (down ? 0 : (3ull << 30));
     w64_user32_post_input(down ? 0x0100 : 0x0101, (uint64_t)vk, lp);
     if (down) { int ch = vk_char(vk, (g_keys[0x10] | g_keys[0xA0]) & 0x80); if (ch) w64_user32_post_input(0x0102, (uint64_t)ch, lp); }
+}
+void w64_user32_mouse_delta(int dx, int dy)
+{
+    screen_init();
+    int nx = g_mx + dx, ny = g_my + dy;
+    if (nx < 0) nx = 0;
+    if (ny < 0) ny = 0;
+    if (g_sw > 0 && nx >= g_sw) nx = g_sw - 1;
+    if (g_sh > 0 && ny >= g_sh) ny = g_sh - 1;
+    g_mx = nx;
+    g_my = ny;
+    uint32_t mk = (g_keys[0x01] ? 0x0001u : 0u) | (g_keys[0x02] ? 0x0002u : 0u) | (g_keys[0x04] ? 0x0010u : 0u);
+    uint64_t lp = ((uint64_t)(uint16_t)g_mx) | ((uint64_t)(uint16_t)g_my << 16);
+    w64_user32_post_input(0x0200 /* WM_MOUSEMOVE */, mk, lp);
+    if (dx || dy) w64_user32_raw_mouse(dx, dy, 0, 0);
+}
+void w64_user32_mouse_btn(int btn, int down)
+{
+    int vk = 0;
+    uint32_t msg = 0;
+    uint16_t ri = 0;
+    switch (btn) {
+    case 1: vk = 0x01; msg = down ? 0x0201u : 0x0202u; ri = down ? 0x0001u : 0x0002u; break;
+    case 2: vk = 0x02; msg = down ? 0x0204u : 0x0205u; ri = down ? 0x0004u : 0x0008u; break;
+    case 3: vk = 0x04; msg = down ? 0x0207u : 0x0208u; ri = down ? 0x0010u : 0x0020u; break;
+    case 4: vk = 0x05; msg = down ? 0x020Bu : 0x020Cu; ri = down ? 0x0040u : 0x0080u; break;
+    case 5: vk = 0x06; msg = down ? 0x020Bu : 0x020Cu; ri = down ? 0x0100u : 0x0200u; break;
+    default: return;
+    }
+    w64_user32_key_state(vk, down);
+    uint32_t wp = (g_keys[0x01] ? 0x0001u : 0u) | (g_keys[0x02] ? 0x0002u : 0u) | (g_keys[0x04] ? 0x0010u : 0u);
+    if (btn == 4) wp |= (1u << 16);
+    if (btn == 5) wp |= (2u << 16);
+    uint64_t lp = ((uint64_t)(uint16_t)g_mx) | ((uint64_t)(uint16_t)g_my << 16);
+    w64_user32_post_input(msg, wp, lp);
+    w64_user32_raw_mouse(0, 0, ri, 0);
+}
+void w64_user32_mouse_wheel(int wheel)
+{
+    if (!wheel) return;
+    uint32_t wp = ((uint32_t)(uint16_t)(int16_t)wheel << 16)
+        | (g_keys[0x01] ? 0x0001u : 0u) | (g_keys[0x02] ? 0x0002u : 0u) | (g_keys[0x04] ? 0x0010u : 0u);
+    uint64_t lp = ((uint64_t)(uint16_t)g_mx) | ((uint64_t)(uint16_t)g_my << 16);
+    w64_user32_post_input(0x020A /* WM_MOUSEWHEEL */, wp, lp);
+    w64_user32_raw_mouse(0, 0, 0, (int16_t)wheel);
 }
 static void *input_script(void *arg)
 {

@@ -23,18 +23,23 @@ file(GLOB CORE "${S}/spirv/*.cpp" "${S}/vulkan/*.cpp" "${S}/dxvk/*.cpp" "${S}/dx
 list(FILTER CORE EXCLUDE REGEX "dxvk_open(vr|xr).cpp$")
 file(GLOB D3D11 "${S}/d3d11/*.cpp" "${S}/d3d10/*.cpp" "${S}/dxgi/*.cpp")
 list(FILTER D3D11 EXCLUDE REGEX "d3d11_gdi.cpp$|d3d10_main.cpp$|d3d10_reflection.cpp$|d3d10_state_block.cpp$")
-add_library(hp_dxvk STATIC ${UTIL} ${CORE} ${D3D11} hp_wsi.cpp)
-target_compile_features(hp_dxvk PUBLIC cxx_std_17)
-target_compile_definitions(hp_dxvk PUBLIC DXVK_NATIVE DXVK_PLATFORM_LINUX DXVK_WSI_HP NOMINMAX)
 if(ANDROID)
-  target_compile_definitions(hp_dxvk PUBLIC VK_USE_PLATFORM_ANDROID_KHR)
-endif()
-target_include_directories(hp_dxvk PUBLIC "${DXVK_SOURCE}" "${DXVK_SOURCE}/include" "${S}/util"
-  "${DXVK_SOURCE}/include/native" "${DXVK_SOURCE}/include/native/windows"
-  "${DXVK_SOURCE}/include/native/directx" "${DXVK_SOURCE}/generated")
-if(ANDROID)
-  target_compile_options(hp_dxvk PRIVATE -O3 -march=armv8.2-a -w -fvisibility=hidden)
+  add_library(hp_dxvk_192 SHARED ${UTIL} ${CORE} ${D3D11} hp_wsi.cpp "${CMAKE_CURRENT_LIST_DIR}/../hp_d3d11.cpp")
+  target_compile_features(hp_dxvk_192 PRIVATE cxx_std_17)
+  target_compile_definitions(hp_dxvk_192 PRIVATE DXVK_NATIVE DXVK_PLATFORM_LINUX DXVK_WSI_HP NOMINMAX VK_USE_PLATFORM_ANDROID_KHR HP_DXVK_PLUGIN=1 HP_DXVK_VER_192=1)
+  target_include_directories(hp_dxvk_192 PRIVATE "${DXVK_SOURCE}" "${DXVK_SOURCE}/include" "${S}/util"
+    "${DXVK_SOURCE}/include/native" "${DXVK_SOURCE}/include/native/windows"
+    "${DXVK_SOURCE}/include/native/directx" "${DXVK_SOURCE}/generated" "${CMAKE_CURRENT_LIST_DIR}/..")
+  target_compile_options(hp_dxvk_192 PRIVATE -O3 -march=armv8.2-a+dotprod+fp16 -flto=thin -w -fvisibility=hidden)
+  target_link_options(hp_dxvk_192 PRIVATE "-flto=thin" "-Wl,-z,max-page-size=16384")
+  target_link_libraries(hp_dxvk_192 PRIVATE vulkan log android m dl)
 else()
+  add_library(hp_dxvk STATIC ${UTIL} ${CORE} ${D3D11} hp_wsi.cpp)
+  target_compile_features(hp_dxvk PUBLIC cxx_std_17)
+  target_compile_definitions(hp_dxvk PUBLIC DXVK_NATIVE DXVK_PLATFORM_LINUX DXVK_WSI_HP NOMINMAX)
+  target_include_directories(hp_dxvk PUBLIC "${DXVK_SOURCE}" "${DXVK_SOURCE}/include" "${S}/util"
+    "${DXVK_SOURCE}/include/native" "${DXVK_SOURCE}/include/native/windows"
+    "${DXVK_SOURCE}/include/native/directx" "${DXVK_SOURCE}/generated")
   target_compile_options(hp_dxvk PRIVATE -O2 -w -fvisibility=hidden)
+  set_property(TARGET hp_dxvk PROPERTY POSITION_INDEPENDENT_CODE ON)
 endif()
-set_property(TARGET hp_dxvk PROPERTY POSITION_INDEPENDENT_CODE ON)

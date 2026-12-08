@@ -314,8 +314,10 @@ static void sysinfo(uint8_t *b)
     long n = sysconf(_SC_NPROCESSORS_ONLN);
 #ifdef __ANDROID__
     /* Cap default Unity/PhysX worker threads on big.LITTLE mobile SoCs to avoid
-     * futex contention and scheduling stalls on efficiency cores (override via W64_NCPU). */
-    if (n > 4) n = 4;
+     * futex contention and scheduling stalls on efficiency cores (6 on 8+-core SoCs
+     * like SM8650 with 6 performance cores, 4 on smaller SoCs; override via W64_NCPU). */
+    long cap = (n >= 8) ? 6 : 4;
+    if (n > cap) n = cap;
 #endif
     { const char *e = getenv("W64_NCPU"); if (e && atoi(e) > 0) n = atoi(e); }
     if (n < 1) n = 1; if (n > 32) n = 32;

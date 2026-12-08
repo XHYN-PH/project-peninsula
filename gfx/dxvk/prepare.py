@@ -557,7 +557,7 @@ replace(PMH,
 
 replace(PMC,
         '#include "dxvk_state_cache.h"\n',
-        '#include "dxvk_state_cache.h"\n#include <sys/resource.h>\n')
+        '#include "dxvk_state_cache.h"\n#include <cstdlib>\n#include <sys/resource.h>\n')
 replace(PMC,
         "    if (useStateCache != \"0\" && device->config().enableStateCache)\n      m_stateCache = new DxvkStateCache(device, this, passManager);\n  }",
         "    if (useStateCache != \"0\" && device->config().enableStateCache)\n      m_stateCache = new DxvkStateCache(device, this, passManager);\n\n"
@@ -569,6 +569,11 @@ replace(PMC,
         "#endif\n"
         "    if (m_asyncEnabled) {\n"
         "      uint32_t n = 2;\n"
+        "      std::string asyncThreads = env::getEnvVar(\"HP_DXVK_ASYNC_THREADS\");\n"
+        "      if (!asyncThreads.empty()) {\n"
+        "        int v = std::atoi(asyncThreads.c_str());\n"
+        "        if (v >= 1 && v <= 4) n = uint32_t(v);\n"
+        "      }\n"
         "      Logger::warn(str::format(\"hp: DXVK async pipeline compiler enabled (\", n, \" threads)\"));\n"
         "      for (uint32_t i = 0; i < n; i++)\n"
         "        m_asyncThreads.emplace_back([this] () { asyncWorkerFunc(); });\n"
@@ -795,12 +800,18 @@ replace(CC,
 # does not starve Unity's main thread or job workers.
 replace(SCC,
         '#include "dxvk_state_cache.h"\n',
-        '#include "dxvk_state_cache.h"\n#include <sys/resource.h>\n')
+        '#include "dxvk_state_cache.h"\n#include <cstdlib>\n#include <sys/resource.h>\n')
 replace(SCC,
         "    if (numWorkers <  1) numWorkers =  1;\n    if (numWorkers > 32) numWorkers = 32;\n",
         "    if (numWorkers <  1) numWorkers =  1;\n"
         "#ifdef __ANDROID__\n"
-        "    if (numWorkers >  2) numWorkers =  2;\n"
+        "    uint32_t maxAndroidWorkers = 2;\n"
+        "    std::string scThreads = env::getEnvVar(\"HP_DXVK_ASYNC_THREADS\");\n"
+        "    if (!scThreads.empty()) {\n"
+        "      int v = std::atoi(scThreads.c_str());\n"
+        "      if (v >= 1 && v <= 4) maxAndroidWorkers = uint32_t(v);\n"
+        "    }\n"
+        "    if (numWorkers > maxAndroidWorkers) numWorkers = maxAndroidWorkers;\n"
         "#else\n"
         "    if (numWorkers > 32) numWorkers = 32;\n"
         "#endif\n")
@@ -859,6 +870,186 @@ replace("src/util/thread.h", "  using thread             = std::thread;\n",
         "#else\n"
         "  using thread             = std::thread;\n"
         "#endif\n")
+
+#ifdef __ANDROID__ -> load vkGetInstanceProcAddr dynamically via hp_vk_get_instance_proc_addr()
+# so libadrenotools can inject custom Adreno drivers without pre-linking system libvulkan.so.
+replace("src/vulkan/vulkan_loader.cpp",
+        "  static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;",
+        "#ifdef __ANDROID__\n"
+        "  extern \"C\" PFN_vkGetInstanceProcAddr hp_vk_get_instance_proc_addr(void);\n"
+        "  static inline PFN_vkVoidFunction GetInstanceProcAddr(VkInstance instance, const char* name) {\n"
+        "    return hp_vk_get_instance_proc_addr()(instance, name);\n"
+        "  }\n"
+        "#else\n"
+        "  static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;\n"
+        "#endif")
+
+# ---- Rc<T> noexcept move + self-assignment skip + DxvkBufferTracker pre-reserve + redundant VB/IB bind skip ----
+# 1) Marking Rc(Rc&&) noexcept lets std::vector<Entry> in DxvkBufferTracker (and every other
+#    std::vector<Rc<T>> in DXVK) move pointers instead of performing atomic incRef/decRef copies
+#    during growth and std::sort. Skipping self-assignment avoids atomic RMW when re-binding the
+#    same dynamic vertex/index/constant buffer at a new offset.
+# 2) Pre-reserving DxvkBufferTracker::m_entries eliminates repeated reallocations per command list.
+# 3) Early-returning on identical VB/IB bindings avoids redundant GpDirty flags and vkCmdBind*.
+replace("src/util/rc/util_rc_ptr.h",
+        "    Rc(Rc&& other)\n"
+        "    : m_object(other.m_object) {\n"
+        "      other.m_object = nullptr;\n"
+        "    }\n"
+        "    \n"
+        "    template<typename Tx>\n"
+        "    Rc(Rc<Tx>&& other)\n"
+        "    : m_object(other.m_object) {\n"
+        "      other.m_object = nullptr;\n"
+        "    }\n"
+        "    \n"
+        "    Rc& operator = (std::nullptr_t) {\n"
+        "      this->decRef();\n"
+        "      m_object = nullptr;\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    Rc& operator = (const Rc& other) {\n"
+        "      other.incRef();\n"
+        "      this->decRef();\n"
+        "      m_object = other.m_object;\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    template<typename Tx>\n"
+        "    Rc& operator = (const Rc<Tx>& other) {\n"
+        "      other.incRef();\n"
+        "      this->decRef();\n"
+        "      m_object = other.m_object;\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    Rc& operator = (Rc&& other) {\n"
+        "      this->decRef();\n"
+        "      this->m_object = other.m_object;\n"
+        "      other.m_object = nullptr;\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    template<typename Tx>\n"
+        "    Rc& operator = (Rc<Tx>&& other) {\n"
+        "      this->decRef();\n"
+        "      this->m_object = other.m_object;\n"
+        "      other.m_object = nullptr;\n"
+        "      return *this;\n"
+        "    }",
+        "    Rc(Rc&& other) noexcept\n"
+        "    : m_object(other.m_object) {\n"
+        "      other.m_object = nullptr;\n"
+        "    }\n"
+        "    \n"
+        "    template<typename Tx>\n"
+        "    Rc(Rc<Tx>&& other) noexcept\n"
+        "    : m_object(other.m_object) {\n"
+        "      other.m_object = nullptr;\n"
+        "    }\n"
+        "    \n"
+        "    Rc& operator = (std::nullptr_t) {\n"
+        "      this->decRef();\n"
+        "      m_object = nullptr;\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    Rc& operator = (const Rc& other) {\n"
+        "      if (m_object != other.m_object) {\n"
+        "        other.incRef();\n"
+        "        this->decRef();\n"
+        "        m_object = other.m_object;\n"
+        "      }\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    template<typename Tx>\n"
+        "    Rc& operator = (const Rc<Tx>& other) {\n"
+        "      if (m_object != other.m_object) {\n"
+        "        other.incRef();\n"
+        "        this->decRef();\n"
+        "        m_object = other.m_object;\n"
+        "      }\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    Rc& operator = (Rc&& other) noexcept {\n"
+        "      this->decRef();\n"
+        "      this->m_object = other.m_object;\n"
+        "      other.m_object = nullptr;\n"
+        "      return *this;\n"
+        "    }\n"
+        "    \n"
+        "    template<typename Tx>\n"
+        "    Rc& operator = (Rc<Tx>&& other) noexcept {\n"
+        "      this->decRef();\n"
+        "      this->m_object = other.m_object;\n"
+        "      other.m_object = nullptr;\n"
+        "      return *this;\n"
+        "    }")
+replace("src/dxvk/dxvk_buffer.cpp",
+        "  DxvkBufferTracker:: DxvkBufferTracker() { }\n"
+        "  DxvkBufferTracker::~DxvkBufferTracker() { }\n"
+        "  \n"
+        "  \n"
+        "  void DxvkBufferTracker::reset() {\n"
+        "    std::sort(m_entries.begin(), m_entries.end(),\n"
+        "      [] (const Entry& a, const Entry& b) {\n"
+        "        return a.slice.handle < b.slice.handle;\n"
+        "      });",
+        "  DxvkBufferTracker:: DxvkBufferTracker() { m_entries.reserve(256); }\n"
+        "  DxvkBufferTracker::~DxvkBufferTracker() { }\n"
+        "  \n"
+        "  \n"
+        "  void DxvkBufferTracker::reset() {\n"
+        "    if (m_entries.size() > 1)\n"
+        "      std::sort(m_entries.begin(), m_entries.end(),\n"
+        "        [] (const Entry& a, const Entry& b) {\n"
+        "          return a.slice.handle < b.slice.handle;\n"
+        "        });")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::bindIndexBuffer(\n"
+        "    const DxvkBufferSlice&      buffer,\n"
+        "          VkIndexType           indexType) {\n"
+        "    if (!m_state.vi.indexBuffer.matchesBuffer(buffer))\n"
+        "      m_vbTracked.clr(MaxNumVertexBindings);",
+        "  void DxvkContext::bindIndexBuffer(\n"
+        "    const DxvkBufferSlice&      buffer,\n"
+        "          VkIndexType           indexType) {\n"
+        "    if (m_state.vi.indexBuffer.matches(buffer) && m_state.vi.indexType == indexType)\n"
+        "      return;\n"
+        "    if (!m_state.vi.indexBuffer.matchesBuffer(buffer))\n"
+        "      m_vbTracked.clr(MaxNumVertexBindings);")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::bindVertexBuffer(\n"
+        "          uint32_t              binding,\n"
+        "    const DxvkBufferSlice&      buffer,\n"
+        "          uint32_t              stride) {\n"
+        "    if (!m_state.vi.vertexBuffers[binding].matchesBuffer(buffer))\n"
+        "      m_vbTracked.clr(binding);\n"
+        "\n"
+        "    m_state.vi.vertexBuffers[binding] = buffer;\n"
+        "    m_flags.set(DxvkContextFlag::GpDirtyVertexBuffers);\n"
+        "    \n"
+        "    if (unlikely(!buffer.defined())\n"
+        "     && unlikely(!m_features.test(DxvkContextFeature::NullDescriptors)))\n"
+        "      stride = 0;",
+        "  void DxvkContext::bindVertexBuffer(\n"
+        "          uint32_t              binding,\n"
+        "    const DxvkBufferSlice&      buffer,\n"
+        "          uint32_t              stride) {\n"
+        "    if (unlikely(!buffer.defined())\n"
+        "     && unlikely(!m_features.test(DxvkContextFeature::NullDescriptors)))\n"
+        "      stride = 0;\n"
+        "    if (m_state.vi.vertexBuffers[binding].matches(buffer)\n"
+        "     && m_state.vi.vertexStrides[binding] == stride)\n"
+        "      return;\n"
+        "    if (!m_state.vi.vertexBuffers[binding].matchesBuffer(buffer))\n"
+        "      m_vbTracked.clr(binding);\n"
+        "\n"
+        "    m_state.vi.vertexBuffers[binding] = buffer;\n"
+        "    m_flags.set(DxvkContextFlag::GpDirtyVertexBuffers);")
 
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-hp-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")

@@ -38,7 +38,11 @@ else
 fi
 
 SDK=${ANDROID_SDK:-/sdk}
-[ -d "$SDK/ndk/27.3.13750724" ] || { echo "ANDROID_SDK ($SDK) has no ndk/27.3.13750724"; exit 1; }
+NDK=${ANDROID_NDK:-$SDK/ndk/27.3.13750724}
+[ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/27.* "$SDK"/ndk/* 2>/dev/null | head -n1)
+[ -d "$NDK" ] || { echo "ANDROID_SDK ($SDK) has no NDK installed"; exit 1; }
+export ANDROID_NDK="$NDK"
+[ -d "$ROOT/.venv/bin" ] && PATH="$ROOT/.venv/bin:$PATH"
 
 echo "== 1/7 third-party sources"
 sh tools/fetch_deps.sh
@@ -82,12 +86,16 @@ EOF
   python3 tools/patch_gen.py
 fi
 
-echo "== 4/7 prepare DXVK Native D3D11 & compile built-in Vulkan shaders"
+echo "== 4/7 prepare DXVK Native 1.9.2 & 2.6.9-gplall + compile built-in Vulkan shaders"
 SRC=build/dxvk-src
 if [ ! -f "$SRC/PREPARE_SHA256" ] || [ "$(cat "$SRC/PREPARE_SHA256")" != "$(sha256sum gfx/dxvk/prepare.py | cut -d' ' -f1)" ]; then
   git config --global --add safe.directory '*' 2>/dev/null || true
   python3 gfx/dxvk/prepare.py third_party/dxvk-native "$SRC"
   python3 gfx/dxvk/shaders.py "$SRC"
+fi
+SRC269=build/dxvk-269
+if [ ! -f "$SRC269/PREPARE_SHA256" ] || [ "$(cat "$SRC269/PREPARE_SHA256")" != "$(sha256sum gfx/dxvk/prepare_269.py | cut -d' ' -f1)" ]; then
+  python3 gfx/dxvk/prepare_269.py third_party/dxvk-gplall "$SRC269"
 fi
 
 echo "== 5/7 cross-compile Unity Mono 4.8 (Boehm GC) for Android arm64-v8a + BCL"

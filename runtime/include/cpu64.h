@@ -114,7 +114,11 @@ static inline __attribute__((always_inline)) void wr128(uint64_t a, const XMM *s
  * information block accesses (stack limits, TLS, the SEH chain) come through
  * it and nothing else does. */
 /* Non-Windows host: gs points at a per-thread simulated TEB (runtime/src/core.c). */
+#if defined(__GNUC__) || defined(__clang__)
+extern __thread uint8_t *w64_teb __attribute__((visibility("hidden")));
+#else
 extern __thread uint8_t *w64_teb;
+#endif
 static inline __attribute__((always_inline)) uint64_t rd_gs64(uint64_t off) { uint64_t v; memcpy(&v, w64_teb + off, 8); return v; }
 static inline __attribute__((always_inline)) uint32_t rd_gs32(uint64_t off) { uint32_t v; memcpy(&v, w64_teb + off, 4); return v; }
 static inline __attribute__((always_inline)) void wr_gs64(uint64_t off, uint64_t v) { memcpy(w64_teb + off, &v, 8); }

@@ -1,8 +1,35 @@
-# The Forest – Android Port (Clean-Room Lazy JIT & Static Recompilation)
+<p align="center">
+  <img src="docs/icon_512.png" width="144" alt="Project Peninsula Icon" />
+</p>
 
-A native Android (`arm64-v8a`) port of the PC version of **The Forest** (Unity 5.6.5p4, Win64, Direct3D 11, FMOD Studio), available in **two modes** sharing the same native Android runtime (**Unity Mono 4.8** ARM64 Boehm GC, **DXVK Native 1.9.2b** D3D11 → Vulkan 1.1, and native multi-client **WASAPI → SDL3/AAudio** audio mixer — no Wine, no Box64):
+<h1 align="center">Project Peninsula</h1>
 
-1. **Clean-Room On-Device Lazy JIT (`v0.2.4`, Prebuilt APK available — Bring Your Own PC Files):** Embeds a clean-room Rust/Cranelift x86-64 → ARM64 JIT compiler (`jit/` → `libtfjit.a`) that compiles `TheForest.exe` and its four native Win64 plugins (`fmod.dll`, `fmodstudio.dll`, `CSteamworks.dll`, `UnityImageNativePlugin.dll`) directly on your Android device on demand and caches the compiled ARM64 code on disk (`jit_cache/`). The **9.4 MB** Lazy JIT APK contains **zero game code, zero lifted functions, and zero game assets** — just install it and import your own PC copy of *The Forest*.
+<p align="center">
+  Native Android ARM64 port &amp; runtime for <strong>The Forest</strong> (Unity 5.6.5p4 · Win64 · Direct3D 11) — Clean-Room Lazy JIT &amp; Static AOT.<br>
+  Based on <a href="https://github.com/zwaetschge"><strong>zwaetschge</strong></a>'s original upstream port. Modified and Enhanced by <a href="https://youtube.com/@xhyn_ph"><strong>XHYN_PH</strong></a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/zwaetschge">Original Author (zwaetschge)</a> ·
+  <a href="https://github.com/XHYN-PH/project-raccoon">Resident Evil 2 (Project Raccoon)</a> ·
+  <a href="https://github.com/XHYN-PH/project-biohazard">Resident Evil 7 (Project Biohazard)</a> ·
+  <a href="https://youtube.com/@xhyn_ph">YouTube</a> ·
+  <a href="https://t.me/xhynports">Telegram</a>
+</p>
+
+> **Upstream Credit:** Virtually all of the foundational engineering behind this runtime — the Win64 static/Cranelift Lazy JIT runtime, native Unity Mono 4.8 ARM64 bridge, DXVK-Native Android patches, multi-client WASAPI audio mixer, and Android launcher — is the original work of **[zwaetschge](https://github.com/zwaetschge)**.
+
+### What's New in Project Peninsula (`v0.2.5`)
+
+- **Switchable DXVK Backends (`1.9.2 Stable` ↔ `2.6.9-gplall`)**: 16-KiB aligned `dlopen` plugins with isolated `dxvk269_cache/`, persistent `VkPipelineCache`, allocator thread-safety fix, and Android `VK_SUBOPTIMAL_KHR` swapchain fix.
+- **Async Shaders & Launcher Tuning**: Selectable Async mode (`On (GPL+Async)` / `Async Only` / `Off`), `dxvk.numCompilerThreads`, `48 FPS` cap (`48/96/144 Hz` panel matching), Frame Queue (`1 / 2 / 3`), TBDR Safe Mode, VRAM Budget (`Auto / 2–6 GB`), and 1-tap Shader Cache clearing.
+- **Zero-Copy HLE & COM Fast Paths + ADPF + Heap Hygiene**: Direct `SeCpu` HLE & DXVK COM fast paths, Android `APerformanceHintManager` (ADPF) frame-time reporting, and `mallopt(M_PURGE, 0)` purging.
+- **Dual Gamepad + Phone Haptic Rumble**: Drives both physical controllers (`SDL_RumbleGamepad`) and phone haptics (`Vibrator` / `VibrationEffect`) from `XInputSetState`.
+- **Upgraded Touch & Mouse Controls**: Dual-stick (`L` + `R`) + D-Pad overlay, non-focus-stealing **`⚙` Quick Settings Drawer** (drag-to-customize layout, opacity, scale, mouse/look sensitivity, live FPS + DXVK pill), and **Android Pointer Capture** for hardware mice.
+
+A native Android (`arm64-v8a`) port of the PC version of **The Forest** (Unity 5.6.5p4, Win64, Direct3D 11, FMOD Studio), available in **two modes** sharing the same native Android runtime (**Unity Mono 4.8** ARM64 Boehm GC, switchable **DXVK Native `1.9.2b` / `2.6.9-gplall`** D3D11 → Vulkan, and native multi-client **WASAPI → SDL3/AAudio** audio mixer — no Wine, no Box64):
+
+1. **Clean-Room On-Device Lazy JIT (`v0.2.5`, Prebuilt APK available — Bring Your Own PC Files):** Embeds a clean-room Rust/Cranelift x86-64 → ARM64 JIT compiler (`jit/` → `libtfjit.a`) that compiles `TheForest.exe` and its four native Win64 plugins (`fmod.dll`, `fmodstudio.dll`, `CSteamworks.dll`, `UnityImageNativePlugin.dll`) directly on your Android device on demand and caches the compiled ARM64 code on disk (`jit_cache/`). The Lazy JIT APK contains **zero game code, zero lifted functions, and zero game assets** — just install it and import your own PC copy of *The Forest*.
 2. **Static AOT Recompilation (Build It Yourself):** Translates all **246,400 functions** across **619 C units** ahead-of-time to C and compiles them natively with Clang `-O2 -march=armv8.2-a` for maximum peak frame rate. Because a statically recompiled APK contains code lifted from your local PC binaries, no static AOT APK is distributed — build it locally for personal use only via `./build.sh "/path/to/The Forest"`.
 
 **No game files are distributed here.** You must supply your own legally purchased PC copy of *The Forest* (`TheForest.exe` + `TheForest_Data/`). *The Forest* is © Endnight Games Ltd.; this project is unaffiliated with Endnight Games.

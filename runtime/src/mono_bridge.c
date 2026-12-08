@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -313,6 +314,26 @@ void w64_mono_log_crash(uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fault)
     dladdr((void *)(uintptr_t)pc, &dpc);
     dladdr((void *)(uintptr_t)lr, &dlr);
     CPU *c = w64_cpu();
+    w64_log("[CRASH] SIGSEGV fault=0x%llx pc=0x%llx (%s+%#llx %s) lr=0x%llx (%s+%#llx %s) sp=0x%llx",
+            (unsigned long long)fault,
+            (unsigned long long)pc,
+            dpc.dli_fname ? dpc.dli_fname : "?",
+            (unsigned long long)(dpc.dli_fbase ? pc - (uintptr_t)dpc.dli_fbase : 0),
+            dpc.dli_sname ? dpc.dli_sname : "?",
+            (unsigned long long)lr,
+            dlr.dli_fname ? dlr.dli_fname : "?",
+            (unsigned long long)(dlr.dli_fbase ? lr - (uintptr_t)dlr.dli_fbase : 0),
+            dlr.dli_sname ? dlr.dli_sname : "?",
+            (unsigned long long)sp);
+    if (c) {
+        w64_log("[CRASH] guest rip=0x%llx rsp=0x%llx rax=0x%llx rcx=0x%llx rdx=0x%llx r8=0x%llx r9=0x%llx last_tramp=%s(0x%llx)",
+                (unsigned long long)c->rip, (unsigned long long)c->rsp,
+                (unsigned long long)c->rax, (unsigned long long)c->rcx,
+                (unsigned long long)c->rdx, (unsigned long long)c->r8, (unsigned long long)c->r9,
+                g_last_tramp_name ? g_last_tramp_name : "none",
+                (unsigned long long)g_last_tramp_va);
+        w64_backtrace(c);
+    }
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_ERROR, "theforest",
             "[CRASH] SIGSEGV fault=0x%llx pc=0x%llx (%s+%#llx %s) lr=0x%llx (%s+%#llx %s) sp=0x%llx",
@@ -334,17 +355,18 @@ void w64_mono_log_crash(uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fault)
                 (unsigned long long)c->rdx, (unsigned long long)c->r8, (unsigned long long)c->r9,
                 g_last_tramp_name ? g_last_tramp_name : "none",
                 (unsigned long long)g_last_tramp_va);
-        w64_backtrace(c);
     }
 #endif
     char *pmip_pc = mono_pmip((void *)(uintptr_t)pc);
     char *pmip_lr = mono_pmip((void *)(uintptr_t)lr);
     if (pmip_pc) {
+        w64_log("[CRASH] mono_pmip(pc) = %s", pmip_pc);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_ERROR, "theforest", "[CRASH] mono_pmip(pc) = %s", pmip_pc);
 #endif
     }
     if (pmip_lr) {
+        w64_log("[CRASH] mono_pmip(lr) = %s", pmip_lr);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_ERROR, "theforest", "[CRASH] mono_pmip(lr) = %s", pmip_lr);
 #endif
@@ -353,6 +375,12 @@ void w64_mono_log_crash(uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fault)
 
 /* Host ABI (x86_64 SysV or aarch64 AAPCS64) -> Win64 guest ABI dispatcher */
 static void w64_mono_tramp_slow(tramp_entry_t *e, mono_tramp_frame_t *f, CPU *c);
+
+void w64_mono_gc_stats(int64_t *used_out, int64_t *heap_out)
+{
+    if (used_out) *used_out = mono_gc_get_used_size();
+    if (heap_out) *heap_out = mono_gc_get_heap_size();
+}
 
 void w64_mono_tramp_prof_dump(void)
 {
@@ -390,11 +418,29 @@ void w64_mono_tramp_dispatch(int slot, mono_tramp_frame_t *f)
     g_last_tramp_va = e->guest_va;
     if (__builtin_expect(g_trace_after_lang, 0)) w64_log("[tramp] %s (0x%llx)", e->name, (unsigned long long)e->guest_va);
     CPU *c = ensure_cpu();
-    __atomic_fetch_add(&g_w64_tramp_calls, 1, __ATOMIC_RELAXED);
-    if (__builtin_expect(g_w64_prof_enabled, 0)) e->hits++;
+    if (__builtin_expect(g_w64_prof_enabled, 0)) {
+        __atomic_fetch_add(&g_w64_tramp_calls, 1, __ATOMIC_RELAXED);
+        e->hits++;
+        if (strncmp(e->name, "SceneManager::", 14) == 0 &&
+            (strstr(e->name, "LoadScene") || strstr(e->name, "UnloadScene")))
+            w64_log("[scene] %s", e->name);
+    }
 
     /* Fast path (~95% of Unity icalls): <= 4 scalar/pointer args, scalar/void return, zero stack staging. */
     if (__builtin_expect(e->is_simple, 1)) {
+        /* Debounce redundant back-to-back Resources::UnloadUnusedAssets() calls within 4 seconds
+         * (stock Forest calls it 2-3x back-to-back on cave entry, causing 2-3s of main-thread freezes). */
+        if (__builtin_expect(e->nargs == 0 && strcmp(e->name, "Resources::UnloadUnusedAssets") == 0, 0)) {
+            static uint64_t last_unload_ns = 0;
+            uint64_t now_ns = w64_now_ns();
+            if (last_unload_ns && (now_ns - last_unload_ns) < 4000000000ull) {
+                w64_log("[perf] debounced redundant Resources::UnloadUnusedAssets (%.2fs since last)",
+                        (double)(now_ns - last_unload_ns) / 1e9);
+                f->ret_gp[0] = 0;
+                return;
+            }
+            last_unload_ns = now_ns;
+        }
         uint64_t w_args[4];
         unsigned w_fmask = 0;
         int gi = 0, fi = 0;
@@ -570,13 +616,435 @@ static __attribute__((noinline)) void w64_mono_tramp_slow(tramp_entry_t *e, mono
     }
 }
 
+/* ============================================================================
+ * Direct native ARM64 fast-path icalls for the hottest Unity 5.6.5p4 leaf getters
+ * (bypasses mono_tramp_common + w64_callv_fn + lifted x86-64 completely: ~54M calls/9min).
+ * Every offset is verified 1:1 against TheForest.exe lifted C; any null/cold case falls
+ * back seamlessly to the original guest trampoline.
+ * ============================================================================ */
+static void *g_fb_animcurve_length;
+static void *g_fb_animcurve_eval;
+static void *g_fb_time_deltatime;
+static void *g_fb_time_time;
+static void *g_fb_time_framecount;
+static void *g_fb_go_activeself;
+static void *g_fb_go_transform;
+static void *g_fb_comp_transform;
+static void *g_fb_comp_gameobject;
+static void *g_fb_beh_enabled;
+static void *g_fb_beh_active_enabled;
+static void *g_fb_input_getkey;
+static void *g_fb_bounds_sqrdist;
+static void *g_fb_tr_getpos;
+static void *g_fb_tr_getrot;
+static void *g_fb_tr_haschanged;
+static void *g_fb_shader_prop_id;
+
+static int32_t fast_icall_animcurve_length(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        uint8_t *p = *(uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1))
+            return *(const int32_t *)(p + 0x48);
+    }
+    return ((int32_t (*)(void *))g_fb_animcurve_length)(self);
+}
+
+static float fast_icall_time_deltatime(void)
+{
+    uint8_t *tm = (uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 7 * 8);
+    if (__builtin_expect(tm != NULL, 1))
+        return *(const float *)(tm + 0xA8);
+    return ((float (*)(void))g_fb_time_deltatime)();
+}
+
+static float fast_icall_time_time(void)
+{
+    uint8_t *tm = (uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 7 * 8);
+    if (__builtin_expect(tm != NULL, 1))
+        return (float)(*(const double *)(tm + 0x90));
+    return ((float (*)(void))g_fb_time_time)();
+}
+
+static uint8_t fast_icall_go_activeself(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        uint8_t *p = *(uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1))
+            return *(const uint8_t *)(p + 0x56);
+    }
+    return ((uint8_t (*)(void *))g_fb_go_activeself)(self);
+}
+
+static void *fast_icall_comp_transform(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        uint8_t *p = *(uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1)) {
+            uint8_t *go = *(uint8_t *const *)(p + 0x30);
+            if (__builtin_expect(go != NULL, 1)) {
+                uint8_t *ca = *(uint8_t *const *)(go + 0x30);
+                if (__builtin_expect(ca != NULL, 1)) {
+                    uint8_t *tr = *(uint8_t *const *)(ca + 8);
+                    if (__builtin_expect(tr != NULL && *(const uint32_t *)(tr + 0x20) == 2u, 1)) {
+                        void *o = *(void *const *)(tr + 0x28);
+                        if (__builtin_expect(o != NULL, 1)) return o;
+                    }
+                }
+            }
+        }
+    }
+    return ((void *(*)(void *))g_fb_comp_transform)(self);
+}
+
+static void *fast_icall_comp_gameobject(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        uint8_t *p = *(uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1)) {
+            uint8_t *go = *(uint8_t *const *)(p + 0x30);
+            if (!go) return NULL;
+            if (__builtin_expect(*(const uint32_t *)(go + 0x20) == 2u, 1)) {
+                void *o = *(void *const *)(go + 0x28);
+                if (__builtin_expect(o != NULL, 1)) return o;
+            }
+        }
+    }
+    return ((void *(*)(void *))g_fb_comp_gameobject)(self);
+}
+
+#define SHADER_PROP_CACHE_N 1024
+typedef struct {
+    uint32_t state;   /* 0=empty, 2=published */
+    uint32_t hash;
+    int32_t  len;
+    int32_t  id;
+    uint16_t chars[64];
+} shader_prop_ent_t;
+static shader_prop_ent_t g_sprop_cache[SHADER_PROP_CACHE_N];
+static pthread_mutex_t g_sprop_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int32_t fast_icall_shader_prop_id(MonoString *s)
+{
+    if (__builtin_expect(!s, 0))
+        return ((int32_t (*)(MonoString *))g_fb_shader_prop_id)(s);
+    int32_t len = mono_string_length(s);
+    if (__builtin_expect(len <= 0 || len > 64, 0))
+        return ((int32_t (*)(MonoString *))g_fb_shader_prop_id)(s);
+    const uint16_t *ch = (const uint16_t *)mono_string_chars(s);
+    uint32_t h = 2166136261u;
+    for (int32_t i = 0; i < len; i++) { h ^= ch[i]; h *= 16777619u; }
+    uint32_t idx = h & (SHADER_PROP_CACHE_N - 1);
+    for (int probe = 0; probe < 16; probe++) {
+        shader_prop_ent_t *e = &g_sprop_cache[(idx + (uint32_t)probe) & (SHADER_PROP_CACHE_N - 1)];
+        uint32_t st = __atomic_load_n(&e->state, __ATOMIC_ACQUIRE);
+        if (st == 0) break;
+        if (st == 2 && e->hash == h && e->len == len && memcmp(e->chars, ch, (size_t)len * 2) == 0)
+            return e->id;
+    }
+    int32_t id = ((int32_t (*)(MonoString *))g_fb_shader_prop_id)(s);
+    pthread_mutex_lock(&g_sprop_mu);
+    for (int probe = 0; probe < 16; probe++) {
+        shader_prop_ent_t *e = &g_sprop_cache[(idx + (uint32_t)probe) & (SHADER_PROP_CACHE_N - 1)];
+        if (e->state == 0) {
+            e->hash = h; e->len = len; e->id = id;
+            memcpy(e->chars, ch, (size_t)len * 2);
+            __atomic_store_n(&e->state, 2, __ATOMIC_RELEASE);
+            break;
+        }
+        if (e->state == 2 && e->hash == h && e->len == len && memcmp(e->chars, ch, (size_t)len * 2) == 0)
+            break;
+    }
+    pthread_mutex_unlock(&g_sprop_mu);
+    return id;
+}
+
+/* Round 4: Top 10 remaining hot Unity 5.6.5p4 icalls (~91% of remaining Mono trampoline calls) */
+static float fast_icall_animcurve_eval(void *self, float t)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        const uint8_t *p = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1)) {
+            uint32_t len = *(const uint32_t *)(p + 0x48);
+            if (__builtin_expect(len > 1u, 1)) {
+                float t_lo = *(const float *)(p + 0x04);
+                float t_hi = *(const float *)(p + 0x08);
+                if (__builtin_expect(t >= t_lo && t < t_hi, 1)) {
+                    float dt = t - t_lo;
+                    float c0 = *(const float *)(p + 0x0C);
+                    float c1 = *(const float *)(p + 0x10);
+                    float c2 = *(const float *)(p + 0x14);
+                    float c3 = *(const float *)(p + 0x18);
+                    return ((c0 * dt + c1) * dt + c2) * dt + c3;
+                }
+            } else if (len == 1u) {
+                const uint8_t *keys = *(const uint8_t *const *)(p + 0x38);
+                if (__builtin_expect(keys != NULL, 1))
+                    return *(const float *)(keys + 4);
+            }
+        }
+    }
+    return ((float (*)(void *, float))g_fb_animcurve_eval)(self, t);
+}
+
+static int32_t fast_icall_time_framecount(void)
+{
+    const uint8_t *tm = (const uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 7 * 8);
+    if (__builtin_expect(tm != NULL, 1))
+        return *(const int32_t *)(tm + 0xC4);
+    return ((int32_t (*)(void))g_fb_time_framecount)();
+}
+
+static void *fast_icall_go_transform(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        const uint8_t *go = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(go != NULL, 1)) {
+            const uint8_t *ca = *(const uint8_t *const *)(go + 0x30);
+            if (__builtin_expect(ca != NULL, 1)) {
+                const uint8_t *tr = *(const uint8_t *const *)(ca + 8);
+                if (__builtin_expect(tr != NULL && *(const uint32_t *)(tr + 0x20) == 2u, 1)) {
+                    void *o = *(void *const *)(tr + 0x28);
+                    if (__builtin_expect(o != NULL, 1)) return o;
+                }
+            }
+        }
+    }
+    return ((void *(*)(void *))g_fb_go_transform)(self);
+}
+
+static uint8_t fast_icall_beh_enabled(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        const uint8_t *p = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1)) {
+            const uint64_t *vt = *(const uint64_t *const *)p;
+            if (__builtin_expect(vt != NULL && vt[0xD8 / 8] == GVA(0x14006F630ull), 1))
+                return *(const uint8_t *)(p + 0x38) != 0;
+        }
+    }
+    return ((uint8_t (*)(void *))g_fb_beh_enabled)(self);
+}
+
+static uint8_t fast_icall_beh_active_enabled(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        const uint8_t *p = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1))
+            return *(const uint8_t *)(p + 0x39) != 0;
+    }
+    return ((uint8_t (*)(void *))g_fb_beh_active_enabled)(self);
+}
+
+static uint8_t fast_icall_input_getkey(int32_t key)
+{
+    if (__builtin_expect((uint32_t)(key - 1) <= 0x238u, 1)) {
+        const uint8_t *im = (const uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 1 * 8);
+        if (__builtin_expect(im != NULL, 1)) {
+            const uint32_t *a = *(const uint32_t *const *)(im + 0x78);
+            const uint32_t *b = *(const uint32_t *const *)(im + 0x58);
+            if (__builtin_expect(a != NULL && b != NULL, 1)) {
+                uint32_t word = (uint32_t)key >> 5;
+                uint32_t mask = 1u << ((uint32_t)key & 31u);
+                return (uint8_t)(((a[word] | b[word]) & mask) != 0);
+            }
+        }
+    } else if (key == 0) {
+        return 0;
+    }
+    return ((uint8_t (*)(int32_t))g_fb_input_getkey)(key);
+}
+
+static float fast_icall_bounds_sqrdist(const float *bounds, const float *point)
+{
+    if (__builtin_expect(bounds != NULL && point != NULL, 1)) {
+        float sq = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            float d = point[i] - bounds[i];
+            float e = bounds[i + 3];
+            if (d < -e) { float v = d + e; sq += v * v; }
+            else if (d > e) { float v = d - e; sq += v * v; }
+        }
+        return sq;
+    }
+    return ((float (*)(const float *, const float *))g_fb_bounds_sqrdist)(bounds, point);
+}
+
+static uint8_t fast_icall_tr_haschanged(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        const uint8_t *p = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(p != NULL, 1)) {
+            const uint8_t *h = *(const uint8_t *const *)(p + 0x38);
+            int32_t idx = *(const int32_t *)(p + 0x40);
+            if (__builtin_expect(h != NULL && idx >= 0, 1)) {
+                const uint32_t *flags = *(const uint32_t *const *)(h + 0x58);
+                if (__builtin_expect(flags != NULL, 1)) {
+                    uint32_t bit = *(const uint32_t *)(uintptr_t)GVA(0x1413A36E8ull);
+                    return (uint8_t)((flags[idx] >> (bit & 31u)) & 1u);
+                }
+            }
+        }
+    }
+    return ((uint8_t (*)(void *))g_fb_tr_haschanged)(self);
+}
+
+typedef struct { float t[4]; float q[4]; float s[4]; } unity_trsx_t;
+
+static void fast_icall_tr_getpos(void *self, float *out)
+{
+    if (__builtin_expect(self != NULL && out != NULL, 1)) {
+        const uint8_t *tr = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(tr != NULL, 1)) {
+            const uint8_t *h = *(const uint8_t *const *)(tr + 0x38);
+            int32_t idx = *(const int32_t *)(tr + 0x40);
+            if (__builtin_expect(h != NULL && idx >= 0, 1)) {
+                const unity_trsx_t *trs = *(const unity_trsx_t *const *)(h + 0x08);
+                const int32_t *parents = *(const int32_t *const *)(h + 0x10);
+                if (__builtin_expect(trs != NULL && parents != NULL, 1)) {
+                    float px = trs[idx].t[0], py = trs[idx].t[1], pz = trs[idx].t[2];
+                    int32_t par = parents[idx];
+                    int hop = 0;
+                    while (par >= 0 && hop < 64) {
+                        const unity_trsx_t *pt = &trs[par];
+                        float vx = pt->s[0] * px;
+                        float vy = pt->s[1] * py;
+                        float vz = pt->s[2] * pz;
+                        float qx = pt->q[0], qy = pt->q[1], qz = pt->q[2], qw = pt->q[3];
+                        float tx = 2.0f * (qy * vz - qz * vy);
+                        float ty = 2.0f * (qz * vx - qx * vz);
+                        float tz = 2.0f * (qx * vy - qy * vx);
+                        px = vx + qw * tx + (qy * tz - qz * ty) + pt->t[0];
+                        py = vy + qw * ty + (qz * tx - qx * tz) + pt->t[1];
+                        pz = vz + qw * tz + (qx * ty - qy * tx) + pt->t[2];
+                        par = parents[par];
+                        hop++;
+                    }
+                    if (__builtin_expect(par < 0, 1)) {
+                        out[0] = px; out[1] = py; out[2] = pz;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    ((void (*)(void *, float *))g_fb_tr_getpos)(self, out);
+}
+
+static void fast_icall_tr_getrot(void *self, float *out)
+{
+    if (__builtin_expect(self != NULL && out != NULL, 1)) {
+        const uint8_t *tr = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(tr != NULL, 1)) {
+            const uint8_t *h = *(const uint8_t *const *)(tr + 0x38);
+            int32_t idx = *(const int32_t *)(tr + 0x40);
+            if (__builtin_expect(h != NULL && idx >= 0, 1)) {
+                const unity_trsx_t *trs = *(const unity_trsx_t *const *)(h + 0x08);
+                const int32_t *parents = *(const int32_t *const *)(h + 0x10);
+                if (__builtin_expect(trs != NULL && parents != NULL, 1)) {
+                    float cx = trs[idx].q[0], cy = trs[idx].q[1], cz = trs[idx].q[2], cw = trs[idx].q[3];
+                    int32_t par = parents[idx];
+                    int hop = 0;
+                    while (par >= 0 && hop < 64) {
+                        const unity_trsx_t *pt = &trs[par];
+                        /* Mirror-scale sign flip matching 0x140147dcf..0x140147df2 */
+                        uint32_t sx, sy, sz;
+                        memcpy(&sx, &pt->s[0], 4);
+                        memcpy(&sy, &pt->s[1], 4);
+                        memcpy(&sz, &pt->s[2], 4);
+                        uint32_t s_bits = (sx | sy | sz) & 0x80000000u;
+                        if (__builtin_expect(s_bits != 0, 0)) {
+                            uint32_t fx = (sy ^ sz) & 0x80000000u;
+                            uint32_t fy = (sx ^ sz) & 0x80000000u;
+                            uint32_t fz = (sx ^ sy) & 0x80000000u;
+                            uint32_t ux, uy, uz;
+                            memcpy(&ux, &cx, 4); ux ^= fx; memcpy(&cx, &ux, 4);
+                            memcpy(&uy, &cy, 4); uy ^= fy; memcpy(&cy, &uy, 4);
+                            memcpy(&uz, &cz, 4); uz ^= fz; memcpy(&cz, &uz, 4);
+                        }
+                        float px = pt->q[0], py = pt->q[1], pz = pt->q[2], pw = pt->q[3];
+                        float nx = pw * cx + px * cw + py * cz - pz * cy;
+                        float ny = pw * cy - px * cz + py * cw + pz * cx;
+                        float nz = pw * cz + px * cy - py * cx + pz * cw;
+                        float nw = pw * cw - px * cx - py * cy - pz * cz;
+                        cx = nx; cy = ny; cz = nz; cw = nw;
+                        par = parents[par];
+                        hop++;
+                    }
+                    if (__builtin_expect(par < 0, 1)) {
+                        out[0] = cx; out[1] = cy; out[2] = cz; out[3] = cw;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    ((void (*)(void *, float *))g_fb_tr_getrot)(self, out);
+}
+
 /* Hook called by patched third_party/mono/mono/metadata/icall.c */
 void *w64_mono_wrap_icall(MonoMethod *method, void *addr)
 {
     uint64_t va = (uint64_t)(uintptr_t)addr;
     /* Guest addresses live in our lifted PE image ranges (0x140000000..0x18FFFFFFF) or HLE sentinels. */
-    if ((va >= 0x100000000ull && va < 0x200000000ull) || (va >= HLE_BASE && va < HLE_BASE + (uint64_t)W64_SENT_SLOTS * HLE_STRIDE))
-        return alloc_trampoline(method, va);
+    if ((va >= 0x100000000ull && va < 0x200000000ull) || (va >= HLE_BASE && va < HLE_BASE + (uint64_t)W64_SENT_SLOTS * HLE_STRIDE)) {
+        void *tramp = alloc_trampoline(method, va);
+        uint64_t orig_va = va - (uint64_t)g_image_delta;
+        const char *cn = mono_class_get_name(mono_method_get_class(method));
+        const char *mn = mono_method_get_name(method);
+        if (orig_va == 0x1407F3610ull && cn && mn && !strcmp(cn, "AnimationCurve") && !strcmp(mn, "get_length")) {
+            g_fb_animcurve_length = tramp; return (void *)fast_icall_animcurve_length;
+        }
+        if (orig_va == 0x1407F3430ull && cn && mn && !strcmp(cn, "AnimationCurve") && !strcmp(mn, "Evaluate")) {
+            g_fb_animcurve_eval = tramp; return (void *)fast_icall_animcurve_eval;
+        }
+        if (orig_va == 0x140803A70ull && cn && mn && !strcmp(cn, "Time") && !strcmp(mn, "get_deltaTime")) {
+            g_fb_time_deltatime = tramp; return (void *)fast_icall_time_deltatime;
+        }
+        if (orig_va == 0x140803A20ull && cn && mn && !strcmp(cn, "Time") && !strcmp(mn, "get_time")) {
+            g_fb_time_time = tramp; return (void *)fast_icall_time_time;
+        }
+        if (orig_va == 0x140803C90ull && cn && mn && !strcmp(cn, "Time") && !strcmp(mn, "get_frameCount")) {
+            g_fb_time_framecount = tramp; return (void *)fast_icall_time_framecount;
+        }
+        if (orig_va == 0x1407E6690ull && cn && mn && !strcmp(cn, "GameObject") && !strcmp(mn, "get_activeSelf")) {
+            g_fb_go_activeself = tramp; return (void *)fast_icall_go_activeself;
+        }
+        if (orig_va == 0x1407E65B0ull && cn && mn && !strcmp(cn, "GameObject") && !strcmp(mn, "get_transform")) {
+            g_fb_go_transform = tramp; return (void *)fast_icall_go_transform;
+        }
+        if (orig_va == 0x1407E0920ull && cn && mn && !strcmp(cn, "Component") && !strcmp(mn, "get_transform")) {
+            g_fb_comp_transform = tramp; return (void *)fast_icall_comp_transform;
+        }
+        if (orig_va == 0x1407E09C0ull && cn && mn && !strcmp(cn, "Component") && !strcmp(mn, "get_gameObject")) {
+            g_fb_comp_gameobject = tramp; return (void *)fast_icall_comp_gameobject;
+        }
+        if (orig_va == 0x140891880ull && cn && mn && !strcmp(cn, "Behaviour") && !strcmp(mn, "get_enabled")) {
+            g_fb_beh_enabled = tramp; return (void *)fast_icall_beh_enabled;
+        }
+        if (orig_va == 0x1407E15E0ull && cn && mn && !strcmp(cn, "Behaviour") && !strcmp(mn, "get_isActiveAndEnabled")) {
+            g_fb_beh_active_enabled = tramp; return (void *)fast_icall_beh_active_enabled;
+        }
+        if (orig_va == 0x1407EC350ull && cn && mn && !strcmp(cn, "Input") && !strcmp(mn, "GetKeyInt")) {
+            g_fb_input_getkey = tramp; return (void *)fast_icall_input_getkey;
+        }
+        if (orig_va == 0x1407EAD90ull && cn && mn && !strcmp(cn, "Bounds") && !strcmp(mn, "INTERNAL_CALL_Internal_SqrDistance")) {
+            g_fb_bounds_sqrdist = tramp; return (void *)fast_icall_bounds_sqrdist;
+        }
+        if (orig_va == 0x14080AA60ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "INTERNAL_get_position")) {
+            g_fb_tr_getpos = tramp; return (void *)fast_icall_tr_getpos;
+        }
+        if (orig_va == 0x14080ABC0ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "INTERNAL_get_rotation")) {
+            g_fb_tr_getrot = tramp; return (void *)fast_icall_tr_getrot;
+        }
+        if (orig_va == 0x14080B4E0ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "get_hasChanged")) {
+            g_fb_tr_haschanged = tramp; return (void *)fast_icall_tr_haschanged;
+        }
+        if (cn && mn && !strcmp(cn, "Shader") && !strcmp(mn, "PropertyToID")) {
+            g_fb_shader_prop_id = tramp; return (void *)fast_icall_shader_prop_id;
+        }
+        return tramp;
+    }
     return addr;
 }
 
@@ -790,12 +1258,57 @@ static void w_mono_jit_init(CPU *c)
     w64_install_gc_roots_hook();
     RET((uint64_t)(uintptr_t)d);
 }
+/* In-memory hotfix for stock The Forest v1.12 CaveTriggers::Update() rope-entrance tunneling:
+ * Stock code shrinks the trigger window from 4.9 m to 0.3 m when climbEntrance==true, so any
+ * shader-compile or GC hitch while descending a cave rope steps past (-0.3, 0.0) and skips InACave().
+ * Widening 0.3f -> 1.5f (still strictly < the 2.0f exit threshold) makes rope cave entry hitch-proof
+ * without modifying any game files on disk. */
+static int g_cave_triggers_patched = 0;
+static void patch_cave_triggers_il(MonoImage *img, const char *name)
+{
+    if (g_cave_triggers_patched || !img || !name || !strstr(name, "Assembly-CSharp.dll"))
+        return;
+    MonoClass *kc = mono_class_from_name(img, "", "CaveTriggers");
+    if (!kc) return;
+    MonoMethod *m = mono_class_get_method_from_name(kc, "Update", 0);
+    if (!m) return;
+    MonoMethodHeader *hdr = mono_method_get_header(m);
+    if (!hdr) return;
+    uint32_t code_size = 0;
+    const unsigned char *il = mono_method_header_get_code(hdr, &code_size, NULL);
+    if (!il || code_size < 32) return;
+    /* Match: ldc.r4 4.9f; stloc.s V; ldarg.0; ldfld <tok>; brfalse +7; ldc.r4 0.3f; stloc.s V */
+    for (uint32_t i = 0; i + 25 <= code_size; i++) {
+        if (il[i] == 0x22 && il[i+1] == 0xcd && il[i+2] == 0xcc && il[i+3] == 0x9c && il[i+4] == 0x40 &&
+            il[i+5] == 0x13 && il[i+7] == 0x02 && il[i+8] == 0x7b && il[i+12] == 0x04 &&
+            il[i+13] == 0x39 && il[i+14] == 0x07 && il[i+15] == 0x00 && il[i+16] == 0x00 && il[i+17] == 0x00 &&
+            il[i+18] == 0x22 && il[i+19] == 0x9a && il[i+20] == 0x99 && il[i+21] == 0x99 && il[i+22] == 0x3e &&
+            il[i+23] == 0x13 && il[i+24] == il[i+6]) {
+            uintptr_t addr = (uintptr_t)(il + i + 19);
+            long pgsz = sysconf(_SC_PAGESIZE);
+            uintptr_t p0 = addr & ~(uintptr_t)(pgsz - 1);
+            uintptr_t p1 = (addr + 3) & ~(uintptr_t)(pgsz - 1);
+            size_t len = (p1 - p0) + (size_t)pgsz;
+            if (mprotect((void *)p0, len, PROT_READ | PROT_WRITE) == 0) {
+                float widened = 1.8f;
+                memcpy((void *)addr, &widened, 4);
+                g_cave_triggers_patched = 1;
+                w64_log("[cave-fix] patched CaveTriggers::Update climbEntrance threshold 0.3m -> 1.8m (in-memory IL+0x%x)", i + 19);
+            } else {
+                w64_log("[cave-fix] mprotect failed for CaveTriggers::Update IL");
+            }
+            return;
+        }
+    }
+}
+
 static void w_mono_assembly_open(CPU *c)
 {
     char hp[1024], rp[1200];
     mono_path_to_host((const char *)AP(0), hp, sizeof hp);
     redirect_bcl_file(hp, rp, sizeof rp);
     MonoAssembly *a = mono_assembly_open(rp, (MonoImageOpenStatus *)AP(1));
+    if (a) patch_cave_triggers_il(mono_assembly_get_image(a), rp);
     RET((uint64_t)(uintptr_t)a);
 }
 static void w_mono_domain_assembly_open(CPU *c)
@@ -804,6 +1317,7 @@ static void w_mono_domain_assembly_open(CPU *c)
     mono_path_to_host((const char *)AP(1), hp, sizeof hp);
     redirect_bcl_file(hp, rp, sizeof rp);
     MonoAssembly *a = mono_domain_assembly_open((MonoDomain *)AP(0), rp);
+    if (a) patch_cave_triggers_il(mono_assembly_get_image(a), rp);
     if (!a) w64_log("[mono] domain_assembly_open failed: %s (from %s)", rp, (const char *)AP(1));
     RET((uint64_t)(uintptr_t)a);
 }
@@ -996,7 +1510,13 @@ M1(mono_image_get_filename)
 M1(mono_image_get_name)
 M2(mono_image_get_table_rows)
 M5(mono_image_open_from_data_full)
-M6(mono_image_open_from_data_with_name)
+static void w_mono_image_open_from_data_with_name(CPU *c)
+{
+    const char *name = (const char *)AP(5);
+    MonoImage *img = mono_image_open_from_data_with_name((char *)AP(0), AU(1), (int)A(2), (MonoImageOpenStatus *)AP(3), (int)A(4), name);
+    if (img) patch_cave_triggers_il(img, name);
+    RET((uint64_t)(uintptr_t)img);
+}
 M0(mono_is_debugger_attached, int)
 M1V(mono_jit_cleanup)
 M4(mono_jit_exec)
@@ -1028,8 +1548,22 @@ M1V(mono_raise_exception)
 M3(mono_reflection_get_custom_attrs_by_type)
 M1(mono_reflection_method_get_method)
 M1V(mono_runtime_cleanup)
-M3(mono_runtime_delegate_invoke)
-M3(mono_runtime_exec_main)
+static void w_mono_runtime_delegate_invoke(CPU *c)
+{
+    w64_cpu_saved_t sv;
+    w64_cpu_save(c, &sv);
+    void *r = mono_runtime_delegate_invoke((void *)AP(0), (void **)AP(1), (MonoObject **)AP(2));
+    w64_cpu_restore(c, &sv);
+    RET((uint64_t)(uintptr_t)r);
+}
+static void w_mono_runtime_exec_main(CPU *c)
+{
+    w64_cpu_saved_t sv;
+    w64_cpu_save(c, &sv);
+    int r = mono_runtime_exec_main((MonoMethod *)AP(0), (MonoArray *)AP(1), (MonoObject **)AP(2));
+    w64_cpu_restore(c, &sv);
+    RET((uint64_t)(int64_t)r);
+}
 static void w_mono_runtime_invoke(CPU *c)
 {
     MonoMethod *m = (MonoMethod *)AP(0);
@@ -1063,9 +1597,23 @@ static void w_mono_runtime_invoke(CPU *c)
         if (g_trace_after_lang)
             w64_log("[invoke] %s::%s", cn ? cn : "?", mn ? mn : "?");
     }
-    RET((uint64_t)(uintptr_t)mono_runtime_invoke(m, (void *)AP(1), (void **)AP(2), (MonoObject **)AP(3)));
+    /* Save Win64 callee-saved state + guest rsp across Mono call: if an icall invokes
+     * mono_raise_exception(), Mono unwinds past w64_callv_fn() directly back to here,
+     * which would otherwise leave c->rsp and c->rbx..r15 corrupted in the outer Unity frame! */
+    w64_cpu_saved_t sv;
+    w64_cpu_save(c, &sv);
+    void *r = mono_runtime_invoke(m, (void *)AP(1), (void **)AP(2), (MonoObject **)AP(3));
+    w64_cpu_restore(c, &sv);
+    RET((uint64_t)(uintptr_t)r);
 }
-M4(mono_runtime_invoke_array)
+static void w_mono_runtime_invoke_array(CPU *c)
+{
+    w64_cpu_saved_t sv;
+    w64_cpu_save(c, &sv);
+    void *r = mono_runtime_invoke_array((MonoMethod *)AP(0), (void *)AP(1), (MonoArray *)AP(2), (MonoObject **)AP(3));
+    w64_cpu_restore(c, &sv);
+    RET((uint64_t)(uintptr_t)r);
+}
 M0(mono_runtime_is_shutting_down, int)
 M1V(mono_runtime_object_init)
 M0V(mono_runtime_set_shutting_down)

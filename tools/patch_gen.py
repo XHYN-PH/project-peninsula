@@ -140,7 +140,10 @@ SKIN4_PNT_BODY = """{
     c_->rsp += 8;
 }"""
 
-FMOD_BS_ADVANCE_HELPER = """static inline void fmod_bs_advance_native(uint8_t *bs, int32_t nbits)
+FMOD_BS_ADVANCE_HELPER = """#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+static inline void fmod_bs_advance_native(uint8_t *bs, int32_t nbits)
 {
     unsigned __int128 bits;
     memcpy(&bits, bs, 16);
@@ -165,18 +168,9 @@ FMOD_BS_ADVANCE_HELPER = """static inline void fmod_bs_advance_native(uint8_t *b
     int32_t take = (rem < 8) ? rem : 8;
     *(int32_t *)(bs + 0x40) = rem - take;
     *(int32_t *)(bs + 0x10) = avail + (take << 3);
-}"""
-
-FMOD_BS_ADVANCE_BODY = """{
-    /* Native 128-bit Vorbis bitreader advance+refill (replaces 2x128-case switch L_0001800022D0). */
-    fmod_bs_advance_native((uint8_t *)(uintptr_t)c_->rcx, (int32_t)R32(c_->rdx));
-    c_->rsp += 8;
-}"""
-
-FMOD_HUFFMAN_BODY = """{
-    /* Native ARM64 Vorbis Huffman codeword decoder (FMOD L_0001800055A0). */
-    const uint8_t *book = (const uint8_t *)(uintptr_t)c_->rcx;
-    uint8_t *bs = (uint8_t *)(uintptr_t)c_->rdx;
+}
+static inline int32_t fmod_huffman_native(const uint8_t *book, uint8_t *bs)
+{
     int32_t max_bits = *(const int8_t *)(book + 0x35);
     int32_t lut_bits = *(const int8_t *)(book + 0x3A);
     uint32_t word = *(const uint32_t *)bs;
@@ -194,9 +188,7 @@ FMOD_HUFFMAN_BODY = """{
             int32_t sym = (int32_t)e - 1;
             const int8_t *lens = *(const int8_t *const *)(book + 0x10);
             fmod_bs_advance_native(bs, (int32_t)lens[sym]);
-            c_->rax = (uint64_t)(uint32_t)sym;
-            c_->rsp += 8;
-            return;
+            return sym;
         }
         start_idx = (int32_t)(e & 0x7FFFu);
     }
@@ -244,7 +236,286 @@ FMOD_HUFFMAN_BODY = """{
     }
     const int8_t *lens = *(const int8_t *const *)(book + 0x10);
     fmod_bs_advance_native(bs, (int32_t)lens[res]);
-    c_->rax = (uint64_t)(uint32_t)res;
+    return res;
+}"""
+
+FMOD_BS_ADVANCE_BODY = """{
+    /* Native 128-bit Vorbis bitreader advance+refill (replaces 2x128-case switch L_0001800022D0). */
+    fmod_bs_advance_native((uint8_t *)(uintptr_t)c_->rcx, (int32_t)R32(c_->rdx));
+    c_->rsp += 8;
+}"""
+
+FMOD_HUFFMAN_BODY = """{
+    /* Native ARM64 Vorbis Huffman codeword decoder (FMOD L_0001800055A0). */
+    int32_t sym = fmod_huffman_native((const uint8_t *)(uintptr_t)c_->rcx, (uint8_t *)(uintptr_t)c_->rdx);
+    c_->rax = (uint64_t)(uint32_t)sym;
+    c_->rsp += 8;
+}"""
+
+FMOD_VQ4_BODY = """{
+    /* Native ARM64 Vorbis 4D codebook vector decode (FMOD L_000180005290). */
+    const uint8_t *book = (const uint8_t *)(uintptr_t)c_->rcx;
+    uint8_t *bs = (uint8_t *)(uintptr_t)c_->rdx;
+    float *out = (float *)(uintptr_t)c_->r8;
+    int32_t sym = fmod_huffman_native(book, bs);
+    uint32_t v;
+    if (*(const uint8_t *)(book + 0x39) == 1) {
+        const uint8_t *qtab = *(const uint8_t *const *)(book + 0x20);
+        v = qtab[(uint32_t)sym];
+    } else {
+        const uint16_t *qtab = *(const uint16_t *const *)(book + 0x20);
+        v = qtab[(uint32_t)sym];
+    }
+    int32_t bits = *(const int8_t *)(book + 0x37);
+    uint32_t mask = (1u << (uint32_t)(bits & 31)) - 1u;
+    float vmin = *(const float *)book;
+    float delta = *(const float *)(book + 4);
+    for (int i = 0; i < 4; i++) {
+        uint32_t sh = (uint32_t)(bits * i);
+        uint32_t q = (sh < 32u) ? ((v >> sh) & mask) : 0u;
+        out[i] = delta * (float)(int32_t)q + vmin;
+    }
+    c_->rax = 0;
+    c_->rsp += 8;
+}"""
+
+FMOD_FLOOR1_LINE_BODY = """{
+    /* Native Vorbis floor1 render_line (FMOD L_0001800082D0). */
+    int32_t n = (int32_t)R32(c_->rcx);
+    int32_t x0 = (int32_t)R32(c_->rdx);
+    int32_t x1 = (int32_t)R32(c_->r8);
+    int32_t y0 = (int32_t)R32(c_->r9);
+    int32_t y1 = (int32_t)rd32(c_->rsp + 0x28ull);
+    float *out = (float *)(uintptr_t)rd64(c_->rsp + 0x30ull);
+    int32_t dy = y1 - y0;
+    int32_t adx = x1 - x0;
+    int32_t ady = (dy < 0) ? -dy : dy;
+    int32_t base = dy / adx;
+    int32_t sy = (dy < 0) ? (base - 1) : (base + 1);
+    int32_t err = 0;
+    int32_t bmul = base * adx;
+    ady -= (bmul < 0) ? -bmul : bmul;
+    int32_t limit = (n > x1) ? x1 : n;
+    const float *lut = (const float *)(uintptr_t)GVA(0x18011DA90);
+    if (x0 < limit)
+        out[x0] *= lut[y0];
+    for (int32_t x = x0 + 1; x < limit; x++) {
+        err += ady;
+        if (err >= adx) {
+            err -= adx;
+            y0 += sy;
+        } else {
+            y0 += base;
+        }
+        out[x] *= lut[y0];
+    }
+    c_->rsp += 8;
+}"""
+
+FMOD_IMDCT_HELPERS = """#include <stdint.h>
+#include <string.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+static inline void fmod_imdct_bfly_native(const float *T, float *x, int64_t n, int64_t st)
+{
+    float *p0 = x + (n >> 1) - 8;
+    float *p1 = x + n - 8;
+    const float *t = T;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    static const uint32_t sign_mask_arr[4] = { 0u, 0x80000000u, 0u, 0x80000000u };
+    uint32x4_t sign_mask = vld1q_u32(sign_mask_arr);
+    do {
+        float32x4_t a0 = vld1q_f32(p0);
+        float32x4_t a1 = vld1q_f32(p0 + 4);
+        float32x4_t b0 = vld1q_f32(p1);
+        float32x4_t b1 = vld1q_f32(p1 + 4);
+
+        float32x4_t wA = vcombine_f32(vld1_f32(t + st * 3), vld1_f32(t + st * 2));
+        float32x4_t wB = vcombine_f32(vld1_f32(t + st), vld1_f32(t));
+
+        vst1q_f32(p1, vaddq_f32(a0, b0));
+        vst1q_f32(p1 + 4, vaddq_f32(a1, b1));
+
+        float32x4_t d0 = vsubq_f32(b0, a0);
+        float32x4_t d1 = vsubq_f32(b1, a1);
+
+        float32x4_t d0_even = vtrn1q_f32(d0, d0);
+        float32x4_t d0_odd  = vtrn2q_f32(d0, d0);
+        float32x4_t wA_flip = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(wA), sign_mask));
+        float32x4_t wA_swap = vrev64q_f32(wA);
+        vst1q_f32(p0, vaddq_f32(vmulq_f32(wA_swap, d0_odd), vmulq_f32(wA_flip, d0_even)));
+
+        float32x4_t d1_even = vtrn1q_f32(d1, d1);
+        float32x4_t d1_odd  = vtrn2q_f32(d1, d1);
+        float32x4_t wB_flip = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(wB), sign_mask));
+        float32x4_t wB_swap = vrev64q_f32(wB);
+        vst1q_f32(p0 + 4, vaddq_f32(vmulq_f32(wB_swap, d1_odd), vmulq_f32(wB_flip, d1_even)));
+
+        p0 -= 8;
+        p1 -= 8;
+        t += st * 4;
+    } while ((uintptr_t)p0 >= (uintptr_t)x);
+#else
+    do {
+        const float *t0 = t, *t1 = t + st, *t2 = t + st * 2, *t3 = t + st * 3;
+        float a0[4], a1[4], b0[4], b1[4], s0[4], d0[4], s1[4], d1[4];
+        memcpy(a0, p0, 16); memcpy(a1, p0 + 4, 16);
+        memcpy(b0, p1, 16); memcpy(b1, p1 + 4, 16);
+        for (int i = 0; i < 4; i++) {
+            s0[i] = a0[i] + b0[i]; d0[i] = b0[i] - a0[i];
+            s1[i] = a1[i] + b1[i]; d1[i] = b1[i] - a1[i];
+        }
+        memcpy(p1, s0, 16); memcpy(p1 + 4, s1, 16);
+        float o0[4] = {
+            d0[1]*t3[1] + d0[0]*t3[0], d0[1]*t3[0] - d0[0]*t3[1],
+            d0[3]*t2[1] + d0[2]*t2[0], d0[3]*t2[0] - d0[2]*t2[1]
+        };
+        float o1[4] = {
+            d1[1]*t1[1] + d1[0]*t1[0], d1[1]*t1[0] - d1[0]*t1[1],
+            d1[3]*t0[1] + d1[2]*t0[0], d1[3]*t0[0] - d1[2]*t0[1]
+        };
+        memcpy(p0, o0, 16); memcpy(p0 + 4, o1, 16);
+        p0 -= 8;
+        p1 -= 8;
+        t += st * 4;
+    } while ((uintptr_t)p0 >= (uintptr_t)x);
+#endif
+}
+#if defined(__aarch64__) && defined(__ARM_NEON)
+static inline float32x4_t fmod_rot4_neon(float32x4_t d, float32x4_t c_swap, float32x4_t c_flip)
+{
+    return vaddq_f32(vmulq_f32(vtrn2q_f32(d, d), c_swap), vmulq_f32(vtrn1q_f32(d, d), c_flip));
+}
+static inline void fmod_bfly8_neon(float32x4_t a, float32x4_t b, float *out0, float *out1)
+{
+    static const float c050[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
+    static const float c060[4] = { 1.0f, -1.0f, -1.0f, 1.0f };
+    float32x4_t diff = vsubq_f32(b, a);
+    float32x4_t sum  = vaddq_f32(b, a);
+    float32x2_t dlo  = vrev64_f32(vget_low_f32(diff));
+    float32x2_t dhi  = vget_high_f32(diff);
+    float32x2_t slo  = vget_low_f32(sum);
+    float32x2_t shi  = vget_high_f32(sum);
+    vst1q_f32(out0, vaddq_f32(vmulq_f32(vcombine_f32(dlo, dlo), vld1q_f32(c060)), vcombine_f32(dhi, dhi)));
+    vst1q_f32(out1, vaddq_f32(vmulq_f32(vcombine_f32(slo, slo), vld1q_f32(c050)), vcombine_f32(shi, shi)));
+}
+#endif
+static inline void fmod_imdct_bfly16_native(float *x)
+{
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    static const uint32_t c070_sw[4] = { 0x3f3504f3u, 0x3f3504f3u, 0x3f800000u, 0x00000000u };
+    static const uint32_t c070_fl[4] = { 0x3f3504f3u, 0xbf3504f3u, 0x00000000u, 0xbf800000u };
+    static const uint32_t c080_sw[4] = { 0xbf3504f3u, 0x3f3504f3u, 0x00000000u, 0x3f800000u };
+    static const uint32_t c080_fl[4] = { 0x3f3504f3u, 0x3f3504f3u, 0x3f800000u, 0x80000000u };
+    float32x4_t x0 = vld1q_f32(x), x1 = vld1q_f32(x + 4), x2 = vld1q_f32(x + 8), x3 = vld1q_f32(x + 12);
+    float32x4_t d0 = vsubq_f32(x0, x2), s0 = vaddq_f32(x2, x0);
+    float32x4_t d1 = vsubq_f32(x3, x1), s1 = vaddq_f32(x3, x1);
+    float32x4_t r0 = fmod_rot4_neon(d0, vreinterpretq_f32_u32(vld1q_u32(c070_sw)), vreinterpretq_f32_u32(vld1q_u32(c070_fl)));
+    float32x4_t r1 = fmod_rot4_neon(d1, vreinterpretq_f32_u32(vld1q_u32(c080_sw)), vreinterpretq_f32_u32(vld1q_u32(c080_fl)));
+    fmod_bfly8_neon(r0, r1, x, x + 4);
+    fmod_bfly8_neon(s0, s1, x + 8, x + 12);
+#else
+    static const float s = 0.7071067690849304f;
+    float d0[4], d1[4], s0[4], s1[4];
+    for (int i = 0; i < 4; i++) {
+        d0[i] = x[i] - x[8 + i]; s0[i] = x[8 + i] + x[i];
+        d1[i] = x[12 + i] - x[4 + i]; s1[i] = x[12 + i] + x[4 + i];
+    }
+    float r0[4] = { d0[1]*s + d0[0]*s, d0[1]*s - d0[0]*s, d0[3], -d0[2] };
+    float r1[4] = { -d1[1]*s + d1[0]*s, d1[1]*s + d1[0]*s, d1[2], d1[3] };
+    float pairs[2][2][4];
+    memcpy(pairs[0][0], r0, 16); memcpy(pairs[0][1], r1, 16);
+    memcpy(pairs[1][0], s0, 16); memcpy(pairs[1][1], s1, 16);
+    for (int p = 0; p < 2; p++) {
+        float *a = pairs[p][0], *b = pairs[p][1];
+        float df[4], sm[4];
+        for (int i = 0; i < 4; i++) { df[i] = b[i] - a[i]; sm[i] = b[i] + a[i]; }
+        float *o0 = x + p * 8, *o1 = o0 + 4;
+        o0[0] =  df[1] + df[2]; o0[1] = -df[0] + df[3]; o0[2] = -df[1] + df[2]; o0[3] =  df[0] + df[3];
+        o1[0] = -sm[0] + sm[2]; o1[1] = -sm[1] + sm[3]; o1[2] =  sm[0] + sm[2]; o1[3] =  sm[1] + sm[3];
+    }
+#endif
+}
+static inline void fmod_imdct_bfly32_native(float *x)
+{
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    static const uint32_t c0c0_sw[4] = { 0x3ec3ef15u, 0x3f6c835eu, 0x3f3504f3u, 0x3f3504f3u };
+    static const uint32_t c0c0_fl[4] = { 0x3f6c835eu, 0xbec3ef15u, 0x3f3504f3u, 0xbf3504f3u };
+    static const uint32_t c0b0_sw[4] = { 0xbf6c835eu, 0xbec3ef15u, 0xbf800000u, 0x00000000u };
+    static const uint32_t c0b0_fl[4] = { 0xbec3ef15u, 0x3f6c835eu, 0x00000000u, 0x3f800000u };
+    static const uint32_t c0a0_sw[4] = { 0xbf6c835eu, 0x3ec3ef15u, 0xbf3504f3u, 0x3f3504f3u };
+    static const uint32_t c0a0_fl[4] = { 0x3ec3ef15u, 0x3f6c835eu, 0x3f3504f3u, 0x3f3504f3u };
+    static const uint32_t c090_sw[4] = { 0xbec3ef15u, 0x3f6c835eu, 0x00000000u, 0x3f800000u };
+    static const uint32_t c090_fl[4] = { 0x3f6c835eu, 0x3ec3ef15u, 0x3f800000u, 0x80000000u };
+    float32x4_t x0 = vld1q_f32(x),      x1 = vld1q_f32(x + 4),  x2 = vld1q_f32(x + 8),  x3 = vld1q_f32(x + 12);
+    float32x4_t x4 = vld1q_f32(x + 16), x5 = vld1q_f32(x + 20), x6 = vld1q_f32(x + 24), x7 = vld1q_f32(x + 28);
+    vst1q_f32(x,      fmod_rot4_neon(vsubq_f32(x0, x4), vreinterpretq_f32_u32(vld1q_u32(c0c0_sw)), vreinterpretq_f32_u32(vld1q_u32(c0c0_fl))));
+    vst1q_f32(x + 4,  fmod_rot4_neon(vsubq_f32(x5, x1), vreinterpretq_f32_u32(vld1q_u32(c0b0_sw)), vreinterpretq_f32_u32(vld1q_u32(c0b0_fl))));
+    vst1q_f32(x + 8,  fmod_rot4_neon(vsubq_f32(x6, x2), vreinterpretq_f32_u32(vld1q_u32(c0a0_sw)), vreinterpretq_f32_u32(vld1q_u32(c0a0_fl))));
+    vst1q_f32(x + 12, fmod_rot4_neon(vsubq_f32(x7, x3), vreinterpretq_f32_u32(vld1q_u32(c090_sw)), vreinterpretq_f32_u32(vld1q_u32(c090_fl))));
+    vst1q_f32(x + 16, vaddq_f32(x4, x0));
+    vst1q_f32(x + 20, vaddq_f32(x5, x1));
+    vst1q_f32(x + 24, vaddq_f32(x6, x2));
+    vst1q_f32(x + 28, vaddq_f32(x7, x3));
+#else
+    static const float c1 = 0.9238795042037964f, s1 = 0.3826834261417389f, sq = 0.7071067690849304f;
+    float d0[4], d1[4], d2[4], d3[4], s0[4], sm1[4], sm2[4], sm3[4];
+    for (int i = 0; i < 4; i++) {
+        d0[i] = x[i] - x[16+i]; s0[i] = x[16+i] + x[i];
+        d1[i] = x[20+i] - x[4+i]; sm1[i] = x[20+i] + x[4+i];
+        d2[i] = x[24+i] - x[8+i]; sm2[i] = x[24+i] + x[8+i];
+        d3[i] = x[28+i] - x[12+i]; sm3[i] = x[28+i] + x[12+i];
+    }
+    x[0] = d0[1]*s1 + d0[0]*c1;  x[1] = d0[1]*c1 - d0[0]*s1;  x[2] = d0[3]*sq + d0[2]*sq;  x[3] = d0[3]*sq - d0[2]*sq;
+    x[4] = -d1[1]*c1 - d1[0]*s1; x[5] = -d1[1]*s1 + d1[0]*c1; x[6] = -d1[3];                x[7] = d1[2];
+    x[8] = -d2[1]*c1 + d2[0]*s1; x[9] = d2[1]*s1 + d2[0]*c1;  x[10]= -d2[3]*sq + d2[2]*sq;  x[11]= d2[3]*sq + d2[2]*sq;
+    x[12]= -d3[1]*s1 + d3[0]*c1; x[13]= d3[1]*c1 + d3[0]*s1;  x[14]= d3[2];                 x[15]= d3[3];
+    memcpy(x + 16, s0, 16); memcpy(x + 20, sm1, 16); memcpy(x + 24, sm2, 16); memcpy(x + 28, sm3, 16);
+#endif
+    fmod_imdct_bfly16_native(x);
+    fmod_imdct_bfly16_native(x + 16);
+}"""
+
+FMOD_IMDCT_BFLY_BODY = """{
+    /* Native ARM64 NEON Vorbis IMDCT butterfly (FMOD L_000180009C80). */
+    fmod_imdct_bfly_native((const float *)(uintptr_t)c_->rcx, (float *)(uintptr_t)c_->rdx,
+                           (int64_t)(int32_t)R32(c_->r8), (int64_t)(int32_t)R32(c_->r9));
+    c_->rsp += 8;
+}"""
+
+FMOD_IMDCT_BFLY16_BODY = """{
+    /* Native ARM64 NEON Vorbis IMDCT 16-point butterfly (FMOD L_000180009940). */
+    fmod_imdct_bfly16_native((float *)(uintptr_t)c_->rcx);
+    c_->rsp += 8;
+}"""
+
+FMOD_IMDCT_BFLY32_BODY = """{
+    /* Native ARM64 NEON Vorbis IMDCT 32-point butterfly (FMOD L_000180009AA0). */
+    fmod_imdct_bfly32_native((float *)(uintptr_t)c_->rcx);
+    c_->rsp += 8;
+}"""
+
+FMOD_IMDCT_BFLIES_BODY = """{
+    /* Native ARM64 NEON Vorbis IMDCT butterfly cascade (FMOD L_000180009840). */
+    const float *T = (const float *)(uintptr_t)c_->rcx;
+    float *x = (float *)(uintptr_t)c_->rdx;
+    int32_t stages = (int32_t)R32(c_->r8);
+    int32_t points = (int32_t)R32(c_->r9);
+    for (int32_t s = 0; s < stages - 1; s++) {
+        int32_t len = points >> s;
+        int32_t st = 4 << s;
+        int32_t cnt = 1 << s;
+        float *p = x;
+        for (int32_t j = 0; j < cnt; j++, p += len)
+            fmod_imdct_bfly_native(T, p, (int64_t)len, (int64_t)st);
+    }
+    if (points > 0) {
+        uint32_t blocks = ((uint32_t)(points - 1) >> 5) + 1u;
+        float *p = x;
+        for (uint32_t b = 0; b < blocks; b++, p += 32)
+            fmod_imdct_bfly32_native(p);
+    }
     c_->rsp += 8;
 }"""
 
@@ -276,6 +547,21 @@ TLS_GFX_BODY = """{
     c_->rsp += 8;
 }"""
 
+FMOD_FTZ_BODY = """{
+    /* Native FMOD FTZ/DAZ enabler (L_0001800B58D0): saves MXCSR to *rcx and sets ARM64 FPCR.FZ. */
+    uint32_t old_mxcsr = c_->mxcsr;
+    if (c_->rcx) wr32(c_->rcx, old_mxcsr);
+    c_->mxcsr = old_mxcsr | 0x8840u;
+#if defined(__aarch64__)
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr |= (1ull << 24); /* FZ: Flush-To-Zero prevents denormal traps in FMOD IIR/reverb DSP */
+    __asm__ volatile("msr fpcr, %0" :: "r"(fpcr));
+#endif
+    c_->rax = 0;
+    c_->rsp += 8;
+}"""
+
 PATCHES = [
     ("gen/TheForest/recomp_funcs_0023.c", "L_0001402C1C00", TLS_GFX_BODY, ""),
     ("gen/TheForest/recomp_funcs_0036.c", "L_000140426D00", SKIN4_MAT_BODY, "#ifdef __ARM_NEON\n#include <arm_neon.h>\n#endif"),
@@ -287,7 +573,14 @@ PATCHES = [
     ("gen/TheForest/recomp_funcs_0094.c", "L_000140A111C0", FMODF_BODY, "#include <math.h>"),
     ("gen/TheForest/recomp_funcs_0094.c", "L_000140A11690", FMOD_BODY, "#include <math.h>"),
     ("gen/fmod/recomp_funcs_0000.c", "L_0001800022D0", FMOD_BS_ADVANCE_BODY, "#include <stdint.h>\n#include <string.h>\n" + FMOD_BS_ADVANCE_HELPER),
+    ("gen/fmod/recomp_funcs_0000.c", "L_000180005290", FMOD_VQ4_BODY, ""),
     ("gen/fmod/recomp_funcs_0000.c", "L_0001800055A0", FMOD_HUFFMAN_BODY, ""),
+    ("gen/fmod/recomp_funcs_0000.c", "L_0001800082D0", FMOD_FLOOR1_LINE_BODY, ""),
+    ("gen/fmod/recomp_funcs_0000.c", "L_000180009840", FMOD_IMDCT_BFLIES_BODY, FMOD_IMDCT_HELPERS),
+    ("gen/fmod/recomp_funcs_0000.c", "L_000180009940", FMOD_IMDCT_BFLY16_BODY, ""),
+    ("gen/fmod/recomp_funcs_0000.c", "L_000180009AA0", FMOD_IMDCT_BFLY32_BODY, ""),
+    ("gen/fmod/recomp_funcs_0000.c", "L_000180009C80", FMOD_IMDCT_BFLY_BODY, ""),
+    ("gen/fmod/recomp_funcs_0004.c", "L_0001800B58D0", FMOD_FTZ_BODY, ""),
     ("gen/fmod/recomp_funcs_0009.c", "L_000180100AF0", MEMSET_BODY, "#include <string.h>"),
     ("gen/fmod/recomp_funcs_0009.c", "L_000180100DC0", MEMMOVE_BODY, "#include <string.h>"),
     ("gen/fmodstudio/recomp_funcs_0021.c", "L_00018113F660", MEMSET_BODY, "#include <string.h>"),
@@ -300,7 +593,8 @@ def patch_func(path, fn, body, inc):
     if not os.path.isfile(full):
         print(f"SKIP (missing): {path}")
         return
-    text = open(full, "r").read()
+    orig_text = open(full, "r").read()
+    text = orig_text
     sig = f"void {fn}(CPU *c_)"
     idx = text.find(sig)
     if idx < 0:
@@ -319,13 +613,13 @@ def patch_func(path, fn, body, inc):
                 break
     if end < 0:
         raise RuntimeError(f"Unmatched braces for {fn} in {path}")
-    if inc and inc not in text[:1024]:
+    if inc and inc not in text[:24576]:
         text = inc + "\n" + text
         shift = len(inc) + 1
         brace_start += shift
         end += shift
     new_text = text[:brace_start] + body + text[end:]
-    if new_text != text:
+    if new_text != orig_text:
         open(full, "w").write(new_text)
         print(f"Patched {fn} in {path}")
     else:

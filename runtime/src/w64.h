@@ -68,6 +68,54 @@ const char *w64_hostfn_name(uint64_t va);
 #define W64_SENT_SLOTS 0x10000u                 /* imports + dynamic host functions */
 #define W64_IS_SENTINEL(va) ((uint64_t)(va) - HLE_BASE < (uint64_t)W64_SENT_SLOTS * HLE_STRIDE)
 
+/* Zero-copy HLE fast-path kinds directly on SeCpu (populated in w64_import_slot) */
+enum {
+    W64_HLE_FAST_NONE = 0,
+    W64_HLE_FAST_MEMSET,
+    W64_HLE_FAST_MEMCPY,
+    W64_HLE_FAST_MEMMOVE,
+    W64_HLE_FAST_MEMCMP,
+    W64_HLE_FAST_SQRTF,
+    W64_HLE_FAST_POWF,
+    W64_HLE_FAST_FLOORF,
+    W64_HLE_FAST_CEILF,
+    W64_HLE_FAST_EXPF,
+    W64_HLE_FAST_LOGF,
+    W64_HLE_FAST_SINF,
+    W64_HLE_FAST_COSF,
+    W64_HLE_FAST_ATAN2F,
+    W64_HLE_FAST_FMODF,
+    W64_HLE_FAST_ENTER_CS,
+    W64_HLE_FAST_LEAVE_CS,
+    W64_HLE_FAST_ACQ_SRW_S,
+    W64_HLE_FAST_REL_SRW_S,
+    W64_HLE_FAST_ACQ_SRW_X,
+    W64_HLE_FAST_REL_SRW_X,
+    W64_HLE_FAST_WAKE_CV,
+    W64_HLE_FAST_WAKE_ALL_CV,
+    W64_HLE_FAST_GET_TID,
+    W64_HLE_FAST_QPC,
+    W64_HLE_FAST_LDIV,
+    W64_HLE_FAST_ASINF,
+    W64_HLE_FAST_ACOSF,
+    W64_HLE_FAST_TANF,
+    W64_HLE_FAST_ATANF,
+    W64_HLE_FAST_FABSF,
+    W64_HLE_FAST_SQRT,
+    W64_HLE_FAST_SIN,
+    W64_HLE_FAST_COS,
+    W64_HLE_FAST_TLS_GET,
+    W64_HLE_FAST_STRCAT_S,
+    W64_HLE_FAST_STRCPY_S,
+    W64_HLE_FAST_STRNCPY_S,
+    W64_HLE_FAST_STRLEN,
+    W64_HLE_FAST_WCSLEN,
+    W64_HLE_FAST_WCSCPY_S,
+    W64_HLE_FAST_YIELD,
+};
+extern uint8_t g_w64_hle_fast[W64_SENT_SLOTS];
+void w64_reset_prof_slot(void);
+
 /* ---- host -> guest calls ---- */
 uint64_t w64_call(CPU *c, uint64_t fn, int n, ...);           /* integer/pointer args */
 uint64_t w64_callv(CPU *c, uint64_t fn, int n, const uint64_t *args, unsigned float_mask);
@@ -140,8 +188,11 @@ enum { H_FREE, H_FILE, H_EVENT, H_MUTEX, H_SEM, H_THREAD, H_FIND, H_MAPPING, H_H
 typedef struct w64_obj w64_obj;
 uint64_t w64_handle_new(int type, void *obj);
 /* native_call.c: calls from guest code into native (DXVK) object methods */
+extern uint64_t g_w64_code_lo, g_w64_code_hi;
+extern uint64_t g_w64_dxvk_code_lo, g_w64_dxvk_code_hi;
 int w64_native_code(uint64_t va);
 void w64_native_call(CPU *c, uint64_t fn);
+int w64_native_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t fn);
 void    *w64_handle_get(uint64_t h, int type);
 int      w64_handle_type(uint64_t h);
 void     w64_handle_close(uint64_t h);
@@ -153,8 +204,17 @@ uint32_t w64_get_last_error(void);
 /* time */
 uint64_t w64_now_ns(void);
 
+/* Save/restore Win64 callee-saved registers + rsp/rip/slot across Mono exception unwinds */
+typedef struct {
+    uint64_t rbx, rbp, rsi, rdi, r12, r13, r14, r15, rsp, rip;
+    XMM xmm[10];
+    int64_t slot;
+} w64_cpu_saved_t;
+void w64_cpu_save(CPU *c, w64_cpu_saved_t *s);
+void w64_cpu_restore(CPU *c, const w64_cpu_saved_t *s);
+
 /* the TEB of the calling thread */
-extern __thread uint8_t *w64_teb;
+extern __thread uint8_t *w64_teb __attribute__((visibility("hidden")));
 #define TEB_STACK_BASE   0x08
 #define TEB_STACK_LIMIT  0x10
 #define TEB_SELF         0x30

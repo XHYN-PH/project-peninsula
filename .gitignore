@@ -22,6 +22,9 @@ jit/target/
 third_party/dl/
 third_party/SDL3-*/
 third_party/dxvk-native/
+third_party/dxvk-gplall
+third_party/dxvk-gplall/
+third_party/libadrenotools/
 third_party/pcrecomp/
 third_party/mono/
 third_party/glslang-*/

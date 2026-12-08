@@ -4,7 +4,8 @@
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SDK=${ANDROID_SDK:-/sdk}
-NDK=$SDK/ndk/27.3.13750724
+NDK=${ANDROID_NDK:-$SDK/ndk/27.3.13750724}
+[ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/27.* "$SDK"/ndk/* 2>/dev/null | head -n1)
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 BD=$ROOT/build/mono-android
 SRC=$ROOT/third_party/mono

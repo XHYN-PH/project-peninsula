@@ -531,6 +531,19 @@ static void DeleteCriticalSection_(CPU *c)
     wr64(A(0), 0);
     RETV();
 }
+void w64_cs_enter_fast(uint64_t cs)
+{
+    pthread_mutex_lock(cs_mutex(cs));
+    wr32(cs + 0xC, rd32(cs + 0xC) + 1);
+    wr64(cs + 0x10, w64_thread_id());
+}
+void w64_cs_leave_fast(uint64_t cs)
+{
+    uint32_t r = rd32(cs + 0xC);
+    if (r) wr32(cs + 0xC, r - 1);
+    if (r <= 1) wr64(cs + 0x10, 0);
+    pthread_mutex_unlock(cs_mutex(cs));
+}
 
 /* ------------------------------------------------------------------ SRW locks + condition variables */
 typedef struct { pthread_mutex_t m; pthread_cond_t cv; int readers, writer, wwait; } srw_t;
@@ -649,6 +662,20 @@ static void WakeAllConditionVariable_(CPU *c)
     pthread_mutex_lock(&cv->m); cv->seq++; pthread_cond_broadcast(&cv->cv); pthread_mutex_unlock(&cv->m);
     RETV();
 }
+void w64_srw_lock_s_fast(uint64_t a) { srw_lock_s(srw_of(a)); }
+void w64_srw_unlock_s_fast(uint64_t a) { srw_unlock_s(srw_of(a)); }
+void w64_srw_lock_x_fast(uint64_t a) { srw_lock_x(srw_of(a)); }
+void w64_srw_unlock_x_fast(uint64_t a) { srw_unlock_x(srw_of(a)); }
+void w64_wake_cv_fast(uint64_t a)
+{
+    cond_t *cv = cond_of(a);
+    pthread_mutex_lock(&cv->m); cv->seq++; pthread_cond_signal(&cv->cv); pthread_mutex_unlock(&cv->m);
+}
+void w64_wake_all_cv_fast(uint64_t a)
+{
+    cond_t *cv = cond_of(a);
+    pthread_mutex_lock(&cv->m); cv->seq++; pthread_cond_broadcast(&cv->cv); pthread_mutex_unlock(&cv->m);
+}
 
 /* CONDITION_VARIABLE with a CRITICAL_SECTION: the section may be held recursively - release it
  * completely while waiting and restore the count. */
@@ -719,7 +746,6 @@ static void InitOnceComplete_(CPU *c)
 typedef struct {
     int kind;                    /* H_EVENT, H_MUTEX, H_SEM, H_THREAD */
     int manual, signaled;        /* event */
-    _Atomic int32_t count;       /* semaphore (lock-free atomic + futex!) */
     int32_t max;                 /* semaphore max */
     uint64_t owner; int rec;     /* mutex */
     int exited; uint32_t code;   /* thread */
@@ -730,8 +756,12 @@ typedef struct {
     int start_hold;              /* thread: CREATE_SUSPENDED count not yet resumed */
     pthread_mutex_t mu;
     pthread_cond_t cv;
-    _Atomic uint32_t waiters;       /* WaitForSingleObject / CREATE_SUSPENDED waiters on THIS object */
-    _Atomic uint32_t multi_waiters; /* WaitForMultipleObjects waiters watching THIS object */
+    /* Dedicated cache line for semaphore count so ARM64 LDAXR+WFE monitors on `count` are
+     * never spuriously woken by unrelated writes to waiters/spinners on other cores. */
+    _Alignas(64) _Atomic int32_t count;
+    _Alignas(64) _Atomic uint32_t waiters;       /* WaitForSingleObject / CREATE_SUSPENDED waiters */
+    _Atomic uint32_t spinners;                   /* threads waiting in ARM64 WFE / user-space poll */
+    _Atomic uint32_t multi_waiters;              /* WaitForMultipleObjects waiters watching THIS object */
 } wobj_t;
 /* Strict lock hierarchy: g_multi_mu (only held by WaitForMultipleObjects or multi-wake)
  * -> o->mu (in ascending pointer order if locking >1). Wakers ALWAYS release o->mu BEFORE
@@ -742,7 +772,9 @@ static pthread_cond_t g_wcv = PTHREAD_COND_INITIALIZER;
 
 static wobj_t *wobj_alloc(int kind)
 {
-    wobj_t *o = calloc(1, sizeof *o);
+    wobj_t *o = NULL;
+    if (posix_memalign((void **)&o, 64, sizeof *o) != 0 || !o) o = calloc(1, sizeof *o);
+    else memset(o, 0, sizeof *o);
     o->kind = kind;
     pthread_mutex_init(&o->mu, NULL);
     pthread_cond_init(&o->cv, NULL);
@@ -777,8 +809,18 @@ static inline int32_t sem_post_fast(wobj_t *o, int32_t add)
     } while (!atomic_compare_exchange_weak_explicit(&o->count, &prev, next,
                                                     memory_order_acq_rel, memory_order_relaxed));
     atomic_thread_fence(memory_order_seq_cst);
-    if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0))
-        syscall(SYS_futex, (int32_t *)&o->count, FUTEX_WAKE_PRIVATE, add, NULL, NULL, 0);
+    uint32_t w = atomic_load_explicit(&o->waiters, memory_order_relaxed);
+    if (__builtin_expect(w != 0, 0)) {
+        /* Coalesce FUTEX_WAKE: user-space spinners are actively polling o->count and
+         * re-check o->count after seq_cst decrementing o->spinners before sleeping, so we
+         * only need to kernel-wake sleeping waiters when queued tokens exceed active spinners. */
+        uint32_t sp = atomic_load_explicit(&o->spinners, memory_order_relaxed);
+        int32_t need = next - (int32_t)sp;
+        if (need > 0) {
+            int32_t wake_n = (add < need) ? add : need;
+            syscall(SYS_futex, (int32_t *)&o->count, FUTEX_WAKE_PRIVATE, wake_n, NULL, NULL, 0);
+        }
+    }
     if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
         pthread_mutex_lock(&g_multi_mu);
         pthread_cond_broadcast(&g_wcv);
@@ -789,29 +831,75 @@ static inline int32_t sem_post_fast(wobj_t *o, int32_t add)
 
 static inline uint32_t sem_wait_fast(wobj_t *x, uint32_t ms)
 {
-    /* Fast lock-free acquire + brief spin (only if no other waiter is already sleeping)
-     * so Unity JobQueue micro-job bursts hand off in ~100ns without futex syscalls! */
-    int max_spin = (atomic_load_explicit(&x->waiters, memory_order_relaxed) == 0) ? 512 : 64;
-    for (int spin = 0; ; spin++) {
-        int32_t v = atomic_load_explicit(&x->count, memory_order_acquire);
-        while (v > 0) {
-            if (atomic_compare_exchange_weak_explicit(&x->count, &v, v - 1,
-                                                      memory_order_acq_rel, memory_order_acquire))
-                return WAIT_OBJECT_0;
-        }
-        if (ms == 0) return WAIT_TIMEOUT;
-        if (spin < max_spin) {
-#if defined(__aarch64__)
-            __asm__ __volatile__("yield" ::: "memory");
-#endif
-            continue;
-        }
-        break;
+    /* Fast lock-free acquire */
+    int32_t v = atomic_load_explicit(&x->count, memory_order_relaxed);
+    while (v > 0) {
+        if (atomic_compare_exchange_weak_explicit(&x->count, &v, v - 1,
+                                                  memory_order_acq_rel, memory_order_relaxed))
+            return WAIT_OBJECT_0;
     }
+    if (ms == 0) return WAIT_TIMEOUT;
+
+    /* ARM64 hardware event-wait (LDAXR + WFE, ~250 us window): puts up to 4 waiting workers
+     * (Unity JobQueue + RenderThread) into ultra-low-power WFE standby with zero busy-spin heat,
+     * waking in <100 ns in hardware when Main thread writes x->count (eliminating FUTEX_WAKE!). */
+    if (ms == INFINITE_ || ms >= 4u) {
+        uint32_t sp = atomic_load_explicit(&x->spinners, memory_order_relaxed);
+        if (sp < 4 && atomic_compare_exchange_strong_explicit(&x->spinners, &sp, sp + 1,
+                                                              memory_order_acq_rel, memory_order_relaxed)) {
+#if defined(__aarch64__)
+            static uint64_t g_wfe_ticks = 0;
+            uint64_t ticks = __atomic_load_n(&g_wfe_ticks, __ATOMIC_RELAXED);
+            if (__builtin_expect(!ticks, 0)) {
+                uint64_t freq = 0;
+                __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(freq));
+                ticks = (freq >= 1000000ull) ? (freq * 250ull) / 1000000ull : 4800ull;
+                __atomic_store_n(&g_wfe_ticks, ticks, __ATOMIC_RELAXED);
+            }
+            uint64_t t0 = 0, now = 0;
+            __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(t0));
+            do {
+                /* Arm exclusive monitor on x->count's dedicated 64B cache line and enter WFE
+                 * if still 0. Any store to x->count on Main thread clears the monitor and wakes
+                 * this core in hardware without a syscall; timer event stream bounds WFE wait. */
+                __asm__ __volatile__(
+                    "ldaxr %w0, [%1]\n\t"
+                    "cbnz %w0, 1f\n\t"
+                    "wfe\n\t"
+                    "1:"
+                    : "=&r"(v)
+                    : "r"(&x->count)
+                    : "memory");
+                while (v > 0) {
+                    if (atomic_compare_exchange_weak_explicit(&x->count, &v, v - 1,
+                                                              memory_order_acq_rel, memory_order_relaxed)) {
+                        atomic_fetch_sub_explicit(&x->spinners, 1, memory_order_relaxed);
+                        return WAIT_OBJECT_0;
+                    }
+                }
+                __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(now));
+            } while ((now - t0) < ticks);
+            __asm__ __volatile__("clrex" ::: "memory");
+#else
+            for (int spin = 0; spin < 2048; spin++) {
+                v = atomic_load_explicit(&x->count, memory_order_relaxed);
+                while (v > 0) {
+                    if (atomic_compare_exchange_weak_explicit(&x->count, &v, v - 1,
+                                                              memory_order_acq_rel, memory_order_relaxed)) {
+                        atomic_fetch_sub_explicit(&x->spinners, 1, memory_order_relaxed);
+                        return WAIT_OBJECT_0;
+                    }
+                }
+            }
+#endif
+            atomic_fetch_sub_explicit(&x->spinners, 1, memory_order_seq_cst);
+        }
+    }
+
     uint64_t deadline = (ms == INFINITE_) ? 0 : (w64_now_ns() + (uint64_t)ms * 1000000ull);
     atomic_fetch_add_explicit(&x->waiters, 1, memory_order_seq_cst);
     for (;;) {
-        int32_t v = atomic_load_explicit(&x->count, memory_order_acquire);
+        v = atomic_load_explicit(&x->count, memory_order_acquire);
         while (v > 0) {
             if (atomic_compare_exchange_weak_explicit(&x->count, &v, v - 1,
                                                       memory_order_acq_rel, memory_order_acquire)) {

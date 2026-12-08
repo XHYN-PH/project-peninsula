@@ -1,18 +1,26 @@
 package ch.plum.theforest;
 
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.RelativeLayout;
 
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.util.Locale;
 
 /**
  * Runs the recompiled game: SDL3 hosts the window, input and audio; libmain.so is the game
@@ -27,12 +35,52 @@ public class ForestActivity extends SDLActivity {
     private static final float STICK_DEADZONE = 0.12f;
 
     private static volatile boolean sHwPadDetected;
+    private static volatile Vibrator sVibrator;
+    private PadView padView;
     private int hwButtons, hwHatButtons;
     private int hwLt, hwRt;
     private boolean hwLtBtn, hwRtBtn;
     private int hwLx, hwLy, hwRx, hwRy;
 
     static boolean hasHwPad() { return sHwPadDetected; }
+
+    @SuppressWarnings("deprecation")
+    private void initVibrator() {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) sVibrator = vm.getDefaultVibrator();
+            }
+            if (sVibrator == null) {
+                sVibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (sVibrator != null && !sVibrator.hasVibrator()) sVibrator = null;
+        } catch (Throwable ignored) {
+            sVibrator = null;
+        }
+    }
+
+    /** Called from native XInputSetState() thread when Phone rumble is enabled. */
+    @SuppressWarnings("deprecation")
+    public static void onNativeRumble(int left, int right) {
+        Vibrator v = sVibrator;
+        if (v == null) return;
+        try {
+            int l = Math.max(0, Math.min(65535, left));
+            int r = Math.max(0, Math.min(65535, right));
+            int strength = Math.max(Math.max(l, r), (l * 3 + r * 2) / 5);
+            if (strength < 1500) {
+                v.cancel();
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                int amp = Math.max(24, Math.min(255, (strength * 255) / 65535));
+                v.vibrate(VibrationEffect.createOneShot(180, amp));
+            } else {
+                v.vibrate(180);
+            }
+        } catch (Throwable ignored) { }
+    }
 
     @Override protected String[] getLibraries() {
         return new String[] { "SDL3", "main" };
@@ -49,9 +97,19 @@ public class ForestActivity extends SDLActivity {
     static native void nativeSetHwPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
     static native void nativeTap(float x, float y);
     static native void nativeLook(float dx, float dy);
+    static native void nativeKey(int vk, boolean down);
+    static native void nativeMouseMove(float x, float y, boolean relative);
+    static native void nativeMouseButton(int btn, boolean down);
+    static native void nativeMouseWheel(int wheel);
     static native boolean nativeCursorShown();
     static native float nativeVCursorX();
     static native float nativeVCursorY();
+    static native void nativeBindHost();
+    static native void nativeSetRumbleMode(int mode);
+    static native void nativeSetMouseSens(float sens);
+    static native int nativeGetFpsTenths();
+    static native String nativeGetDxvkName();
+    static native void nativeSetVulkanDriver(String hookLibDir, String driverDir, String driverLib, String mode, boolean turbo);
 
     private static boolean detectPhysicalGamepad() {
         for (int id : InputDevice.getDeviceIds()) {
@@ -184,21 +242,142 @@ public class ForestActivity extends SDLActivity {
         return super.dispatchGenericMotionEvent(e);
     }
 
+    @Override protected void onPause() {
+        try { onNativeRumble(0, 0); } catch (Throwable ignored) { }
+        super.onPause();
+    }
+
     @Override protected void onCreate(Bundle b) {
         sHwPadDetected = detectPhysicalGamepad();
         super.onCreate(b);
-        if (mSurface == null) return;
-        if (mLayout != null)
-            mLayout.addView(new PadView(this), new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        initVibrator();
+        try { nativeBindHost(); } catch (Throwable ignored) { }
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
-        if (prefs.getBoolean(Launcher.PREF_FULL_RES, false)) return;
+        boolean turbo = prefs.getBoolean(Launcher.PREF_ADRENO_TURBO, false);
+        boolean fpsHud = prefs.getBoolean(Launcher.PREF_FPS_HUD, false);
+        boolean perfLog = prefs.getBoolean(Launcher.PREF_PERF_LOG, true);
+        boolean tbdrSafe = prefs.getBoolean(Launcher.PREF_TBDR_SAFE, false);
+        String dxvkThreads = prefs.getString(Launcher.PREF_DXVK_THREADS, Launcher.DXVK_THREADS_DEFAULT);
+        String cpuWorkers = prefs.getString(Launcher.PREF_CPU_WORKERS, Launcher.CPU_WORKERS_MAX);
+        String fpsCap = prefs.getString(Launcher.PREF_FPS_CAP, Launcher.FPS_CAP_60);
+        String dxvkVer = prefs.getString(Launcher.PREF_DXVK_VER, Launcher.DXVK_VER_192);
+        String dxvkAsync = prefs.getString(Launcher.PREF_DXVK_ASYNC, Launcher.DXVK_ASYNC_GPL);
+        int frameQueue = prefs.getInt(Launcher.PREF_FRAME_QUEUE, 1);
+        String vramMb = prefs.getString(Launcher.PREF_VRAM_MB, "auto");
+        int rumbleMode = prefs.getInt(Launcher.PREF_RUMBLE, 3);
+        float mouseSens = prefs.getFloat(Launcher.PREF_MOUSE_SENS, 1.0f);
+        File mesaCache = new File(getCacheDir(), "mesa_cache");
+        mesaCache.mkdirs();
+        nativeSetenv("TF_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
+        nativeSetenv("DXVK_HUD", fpsHud ? "fps" : "");
+        nativeSetenv("HP_STUTTER", perfLog ? "1" : "0");
+        nativeSetenv("W64_PROF", perfLog ? "1" : "0");
+        nativeSetenv("HP_TBDR_SAFE", tbdrSafe ? "1" : "0");
+        nativeSetenv("HP_MAX_FRAME_LATENCY", String.valueOf(frameQueue));
+        nativeSetenv("TF_DXVK_BACKEND", dxvkVer != null ? dxvkVer : Launcher.DXVK_VER_192);
+        nativeSetenv("TF_DXVK_ASYNC", dxvkAsync != null ? dxvkAsync : Launcher.DXVK_ASYNC_GPL);
+        if (vramMb != null && !vramMb.isEmpty() && !"auto".equals(vramMb)) nativeSetenv("W64_VRAM_MB", vramMb);
+        else nativeSetenv("W64_VRAM_MB", "");
+        nativeSetenv("TF_RUMBLE_MODE", String.valueOf(rumbleMode));
+        nativeSetenv("TF_MOUSE_SENS", String.format(Locale.US, "%.2f", mouseSens));
+        try {
+            nativeSetRumbleMode(rumbleMode);
+            nativeSetMouseSens(mouseSens);
+        } catch (Throwable ignored) { }
+        if (dxvkThreads != null && !dxvkThreads.isEmpty()) nativeSetenv("HP_DXVK_ASYNC_THREADS", dxvkThreads);
+        if (cpuWorkers != null && !cpuWorkers.isEmpty()) nativeSetenv("W64_NCPU", cpuWorkers);
+        if (fpsCap != null && !fpsCap.isEmpty()) nativeSetenv("HP_FPS_CAP", fpsCap);
+
+        /* Match display refresh rate when 48 FPS cap is chosen (prefers 96/144 Hz exact multiples). */
+        try {
+            int parsedFps = (fpsCap != null && !fpsCap.isEmpty()) ? Integer.parseInt(fpsCap) : 0;
+            if (parsedFps > 0) {
+                WindowManager.LayoutParams wlp = getWindow().getAttributes();
+                float prefHz = (float) parsedFps;
+                if (parsedFps == 48 && Build.VERSION.SDK_INT >= 23) {
+                    android.view.Display d = getWindowManager().getDefaultDisplay();
+                    if (d != null) {
+                        float exactMul = 0f, maxHz = 0f;
+                        for (android.view.Display.Mode m : d.getSupportedModes()) {
+                            float hz = m.getRefreshRate();
+                            if (hz > maxHz) maxHz = hz;
+                            int r = Math.round(hz);
+                            if (r >= 48 && (r % 48 == 0)) {
+                                if (exactMul == 0f || hz < exactMul) exactMul = hz;
+                            }
+                        }
+                        if (exactMul > 0f) prefHz = exactMul;
+                        else if (maxHz >= 90f) prefHz = maxHz;
+                    }
+                }
+                wlp.preferredRefreshRate = prefHz;
+                getWindow().setAttributes(wlp);
+            }
+        } catch (Throwable ignored) { }
+
+        AdrenoDriverManager.DriverSelection drv = AdrenoDriverManager.resolveForLaunch(this);
+        Log.i("TheForest", "vulkan driver: " + drv.displayName + " (" + drv.mode + ") turbo=" + turbo
+                + " dxvk=" + dxvkVer + " async=" + dxvkAsync + " fq=" + frameQueue + " tbdrSafe=" + tbdrSafe
+                + " vram=" + vramMb + " rumble=" + rumbleMode
+                + " hud=" + fpsHud + " perfLog=" + perfLog + " dxvkThreads=" + dxvkThreads
+                + " cpu=" + cpuWorkers + " fpsCap=" + fpsCap);
+        try {
+            nativeSetVulkanDriver(drv.hookLibDir, drv.driverDir, drv.driverLib, drv.mode, turbo);
+        } catch (UnsatisfiedLinkError ignored) { }
+        if (mSurface == null) return;
+        if (mLayout != null) {
+            mLayout.setBackgroundColor(Color.BLACK);
+            padView = new PadView(this);
+            padView.setGameSurface(mSurface);
+            if (Build.VERSION.SDK_INT >= 26) {
+                mSurface.setOnCapturedPointerListener((v, ev) -> padView != null && padView.handleCapturedPointerEvent(ev));
+            }
+            mLayout.addView(padView, new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mSurface.requestFocus();
+        }
+
+        String resPreset = Launcher.resolveResPreset(prefs);
+        String aspectMode = prefs.getString(Launcher.PREF_ASPECT_MODE, Launcher.ASPECT_FULL);
+        boolean force16x9 = Launcher.ASPECT_16_9.equals(aspectMode);
+
         DisplayMetrics dm = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-        int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
-        if (w <= RENDER_MAX) return;
-        int sw = RENDER_MAX, sh = Math.round((float) h * RENDER_MAX / w / 16f) * 16;
-        Log.i("TheForest", "render surface " + sw + "x" + sh + " (display " + w + "x" + h + ")");
-        mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        int dispW = Math.max(dm.widthPixels, dm.heightPixels);
+        int dispH = Math.min(dm.widthPixels, dm.heightPixels);
+
+        int viewW = dispW, viewH = dispH;
+        if (force16x9) {
+            if (dispW * 9 > dispH * 16) {
+                viewH = dispH;
+                viewW = Math.round((float) dispH * 16f / 9f);
+            } else if (dispW * 9 < dispH * 16) {
+                viewW = dispW;
+                viewH = Math.round((float) dispW * 9f / 16f);
+            }
+            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(viewW, viewH);
+            lp.addRule(RelativeLayout.CENTER_IN_PARENT);
+            mSurface.setLayoutParams(lp);
+        } else {
+            mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        int maxW;
+        if (Launcher.RES_900P.equals(resPreset)) maxW = 1600;
+        else if (Launcher.RES_1080P.equals(resPreset)) maxW = 1920;
+        else if (Launcher.RES_NATIVE.equals(resPreset)) maxW = viewW;
+        else maxW = RENDER_MAX; /* 720p default (1280) */
+
+        if (!force16x9 && Launcher.RES_NATIVE.equals(resPreset)) {
+            nativeSetenv("W64_RENDER_SIZE", "");
+            Log.i("TheForest", "render surface native full (" + dispW + "x" + dispH + ")");
+            return;
+        }
+        int sw = Math.min(viewW, maxW);
+        sw = Math.max(640, (sw / 16) * 16);
+        int sh = Math.max(360, Math.round((float) sw * viewH / viewW / 16f) * 16);
+        if (force16x9 && sw == 1280) sh = 720;
+        Log.i("TheForest", "render surface " + sw + "x" + sh + " preset=" + resPreset
+                + " aspect=" + aspectMode + " view=" + viewW + "x" + viewH + " display=" + dispW + "x" + dispH);
         mSurface.getHolder().setFixedSize(sw, sh);
         nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
     }
