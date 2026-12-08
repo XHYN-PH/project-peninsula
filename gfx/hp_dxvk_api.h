@@ -28,6 +28,7 @@ typedef struct hp_dxvk_backend {
     void (*wsi_set_hz)(uint32_t hz);
     void (*wsi_pause)(int paused, int wait_ms);
     void (*save_pipeline_cache)(void);
+    void (*set_cas_sharpen)(float strength);
     unsigned long (*present_count)(void);
     void (*stutter_add_susp)(uint64_t us);
     int (*native_classify)(void *self, uint64_t fn);

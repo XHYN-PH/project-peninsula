@@ -48,6 +48,8 @@ public class Launcher extends Activity {
     static final String PREFS = "theforest";
     static final String PREF_FULL_RES = "full_res";
     static final String PREF_RES_PRESET = "res_preset";
+    static final String RES_540P = "540p";
+    static final String RES_640P = "640p";
     static final String RES_720P = "720p";
     static final String RES_900P = "900p";
     static final String RES_1080P = "1080p";
@@ -79,6 +81,8 @@ public class Launcher extends Activity {
     static final String DXVK_ASYNC_OFF = "off";
     static final String PREF_FRAME_QUEUE = "frame_queue";
     static final String PREF_TBDR_SAFE = "tbdr_safe";
+    static final String PREF_CAS_SHARPEN = "cas_sharpen";
+    static final String PREF_FP16_FRAG = "fp16_frag";
     static final String PREF_VRAM_MB = "vram_mb";
     static final String PREF_RUMBLE = "rumble_mode";
     static final String PREF_TOUCH_OPACITY = "touch_opacity";
@@ -269,10 +273,11 @@ public class Launcher extends Activity {
 
         LinearLayout dispRow = new LinearLayout(this);
         dispRow.setOrientation(LinearLayout.HORIZONTAL);
-        final String[] resKeys = { RES_720P, RES_900P, RES_1080P, RES_NATIVE };
+        final String[] resKeys = { RES_540P, RES_640P, RES_720P, RES_900P, RES_1080P, RES_NATIVE };
         Spinner resSpinner = new Spinner(this);
         ArrayAdapter<String> resAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
-                Arrays.asList(getString(R.string.res_opt_720p), getString(R.string.res_opt_900p),
+                Arrays.asList(getString(R.string.res_opt_540p), getString(R.string.res_opt_640p),
+                        getString(R.string.res_opt_720p), getString(R.string.res_opt_900p),
                         getString(R.string.res_opt_1080p), getString(R.string.res_opt_native)));
         resAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         resSpinner.setAdapter(resAdapter);
@@ -353,6 +358,50 @@ public class Launcher extends Activity {
         tbdrCb.setChecked(prefs.getBoolean(PREF_TBDR_SAFE, false));
         tbdrCb.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean(PREF_TBDR_SAFE, on).apply());
         col.addView(tbdrCb);
+
+        CheckBox fp16Cb = new CheckBox(this);
+        fp16Cb.setText(R.string.cb_fp16_frag);
+        fp16Cb.setTextColor(Color.rgb(225, 232, 225));
+        fp16Cb.setChecked(prefs.getBoolean(PREF_FP16_FRAG, false));
+        fp16Cb.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean(PREF_FP16_FRAG, on).apply());
+        col.addView(fp16Cb);
+
+        LinearLayout casRow = new LinearLayout(this);
+        casRow.setOrientation(LinearLayout.HORIZONTAL);
+        casRow.setGravity(Gravity.CENTER_VERTICAL);
+        casRow.setPadding(dp(4), dp(4), 0, 0);
+        TextView casLabel = new TextView(this);
+        casLabel.setText(R.string.cas_label);
+        casLabel.setTextColor(Color.rgb(210, 222, 212));
+        casLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        final float[] casVals = { 0.0f, 0.35f, 0.65f, 0.90f };
+        Spinner casSpinner = new Spinner(this);
+        ArrayAdapter<String> casAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                Arrays.asList(getString(R.string.cas_off), getString(R.string.cas_low),
+                        getString(R.string.cas_med), getString(R.string.cas_crisp)));
+        casAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        casSpinner.setAdapter(casAdapter);
+        float curCas = prefs.getFloat(PREF_CAS_SHARPEN, 0.0f);
+        int casSel = 0;
+        float bestCasD = 999f;
+        for (int i = 0; i < casVals.length; i++) {
+            float d = Math.abs(curCas - casVals[i]);
+            if (d < bestCasD) { bestCasD = d; casSel = i; }
+        }
+        casSpinner.setSelection(casSel, false);
+        casSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (pos >= 0 && pos < casVals.length) {
+                    prefs.edit().putFloat(PREF_CAS_SHARPEN, casVals[pos]).apply();
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        LinearLayout.LayoutParams casSpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        casSpLp.leftMargin = dp(8);
+        casRow.addView(casLabel);
+        casRow.addView(casSpinner, casSpLp);
+        col.addView(casRow);
 
         LinearLayout dxvkRow = new LinearLayout(this);
         dxvkRow.setOrientation(LinearLayout.HORIZONTAL);

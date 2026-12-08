@@ -30,6 +30,7 @@ extern "C" {
 char w64_userdir[1024];
 void dxvkAndroidSetInstanceProcAddr(void* entry) __attribute__((weak));
 void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
+void hp_dxvk_cas_set(float strength) __attribute__((weak));
 void* hp_wsi_set_window(void* window);
 int hp_wsi_has_window(void);
 void hp_wsi_set_screen(uint32_t w, uint32_t h);
@@ -817,6 +818,9 @@ static void hp_plugin_bind_host(const hp_host_api_t* host) {
 static void hp_plugin_save_pipeline_cache(void) {
     if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
 }
+static void hp_plugin_set_cas_sharpen(float strength) {
+    if (hp_dxvk_cas_set) hp_dxvk_cas_set(strength);
+}
 static const hp_dxvk_backend_t g_hp_backend = {
 #ifdef HP_DXVK_VER_269
     "2.6.9-gplall",
@@ -830,6 +834,7 @@ static const hp_dxvk_backend_t g_hp_backend = {
     hp_wsi_set_hz,
     hp_wsi_pause,
     hp_plugin_save_pipeline_cache,
+    hp_plugin_set_cas_sharpen,
     hp_present_count,
     hp_stutter_add_susp,
     hp_native_classify,

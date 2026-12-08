@@ -1766,15 +1766,47 @@ static uint64_t filetime_now(void)
     clock_gettime(CLOCK_REALTIME, &ts);
     return EPOCH_DIFF_100NS + (uint64_t)ts.tv_sec * 10000000ull + (uint64_t)ts.tv_nsec / 100;
 }
-/* 10 MHz ticks since process start, offset by one hour like a freshly booted PC */
+/* Set to 1 while Android app is in background to throttle busy-waiting QPC spin loops. */
+volatile int g_w64_paused = 0;
+
+/* 10 MHz ticks since process start, offset by one hour like a freshly booted PC.
+ * On ARM64, read CNTVCT_EL0 directly (2 cycles, zero vDSO/syscall overhead). */
 uint64_t w64_qpc(void)
 {
+#if defined(__aarch64__)
+    static _Atomic uint64_t s_cnt0 = 0;
+    static _Atomic uint64_t s_mul = 0;
+    uint64_t cnt;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(cnt));
+    uint64_t mul = atomic_load_explicit(&s_mul, memory_order_acquire);
+    if (__builtin_expect(!mul, 0)) {
+        uint64_t freq = 0;
+        __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(freq));
+        if (freq > 0) {
+            uint64_t expected = 0;
+            atomic_compare_exchange_strong_explicit(&s_cnt0, &expected, cnt,
+                                                    memory_order_acq_rel, memory_order_acquire);
+            mul = (uint64_t)((((unsigned __int128)10000000ull << 32) + (freq >> 1)) / freq);
+            atomic_store_explicit(&s_mul, mul, memory_order_release);
+        }
+    }
+    if (__builtin_expect(mul != 0, 1)) {
+        uint64_t cnt0 = atomic_load_explicit(&s_cnt0, memory_order_relaxed);
+        uint64_t delta = (cnt >= cnt0) ? (cnt - cnt0) : 0ull;
+        return (uint64_t)(((unsigned __int128)delta * mul) >> 32) + 36000000000ull;
+    }
+#endif
     static uint64_t t0;
     uint64_t n = w64_now_ns();
     if (!t0) t0 = n;
     return (n - t0) / 100 + 36000000000ull;
 }
-static void QueryPerformanceCounter_(CPU *c) { wr64(A(0), w64_qpc()); RET(1); }
+static void QueryPerformanceCounter_(CPU *c)
+{
+    if (__builtin_expect(g_w64_paused, 0)) usleep(2000);
+    wr64(A(0), w64_qpc());
+    RET(1);
+}
 static void QueryPerformanceFrequency_(CPU *c) { wr64(A(0), 10000000ull); RET(1); }
 static void GetTickCount_(CPU *c) { RET((uint32_t)(w64_now_ns() / 1000000ull)); }
 static void GetSystemTimeAsFileTime_(CPU *c) { wr64(A(0), filetime_now()); RETV(); }

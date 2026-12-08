@@ -562,10 +562,94 @@ FMOD_FTZ_BODY = """{
     c_->rsp += 8;
 }"""
 
+AABB_ENCAPSULATE_BODY = """{
+    /* Native Unity MinMaxAABB::Encapsulate(Vector3f const& p) (L_000140049FD0). */
+    float *aabb = (float *)(uintptr_t)c_->rcx;
+    const float *p = (const float *)(uintptr_t)c_->rdx;
+    float px = p[0], py = p[1], pz = p[2];
+    if (aabb[0] > px) aabb[0] = px;
+    if (aabb[1] > py) aabb[1] = py;
+    if (aabb[2] > pz) aabb[2] = pz;
+    if (px > aabb[3]) aabb[3] = px;
+    if (py > aabb[4]) aabb[4] = py;
+    if (pz > aabb[5]) aabb[5] = pz;
+    c_->rsp += 8;
+}"""
+
+TERRAIN_SOBEL_HELPER = """#include <stdint.h>
+#include <math.h>
+static inline void terrain_sobel_native(float *out, int32_t y, int32_t x, int32_t h, int32_t w,
+                                        const int16_t *heights, float sx, float sy, float sz)
+{
+    int32_t hmax = h - 1, wmax = w - 1;
+    int32_t ym1 = (y - 1 < 0) ? 0 : (y - 1 > hmax ? hmax : y - 1);
+    int32_t y0  = (y     < 0) ? 0 : (y     > hmax ? hmax : y);
+    int32_t yp1 = (y + 1 < 0) ? 0 : (y + 1 > hmax ? hmax : y + 1);
+    int32_t xm1 = (x - 1 < 0) ? 0 : (x - 1 > wmax ? wmax : x - 1);
+    int32_t x0  = (x     < 0) ? 0 : (x     > wmax ? wmax : x);
+    int32_t xp1 = (x + 1 < 0) ? 0 : (x + 1 > wmax ? wmax : x + 1);
+    const int16_t *rm1 = heights + (int64_t)ym1 * w;
+    const int16_t *r0  = heights + (int64_t)y0  * w;
+    const int16_t *rp1 = heights + (int64_t)yp1 * w;
+    float h00 = (float)rm1[xm1] * sy, h01 = (float)rm1[x0] * sy, h02 = (float)rm1[xp1] * sy;
+    float h10 = (float)r0[xm1]  * sy,                             h12 = (float)r0[xp1]  * sy;
+    float h20 = (float)rp1[xm1] * sy, h21 = (float)rp1[x0] * sy, h22 = (float)rp1[xp1] * sy;
+    float dx = -((h20 + 2.0f * h21 + h22) - (h00 + 2.0f * h01 + h02)) / sx;
+    float dz = -((h02 + 2.0f * h12 + h22) - (h00 + 2.0f * h10 + h20)) / sz;
+    float len2 = dx * dx + 64.0f + dz * dz;
+    float inv = (len2 != 0.0f) ? (1.0f / sqrtf(len2)) : len2;
+    out[0] = dx * inv;
+    out[1] = 8.0f * inv;
+    out[2] = dz * inv;
+}"""
+
+TERRAIN_SOBEL_BODY = """{
+    /* Native Unity Heightmap::CalculateNormalSobel (L_0001406A1240). */
+    const int16_t *const *hptr = (const int16_t *const *)(uintptr_t)rd64(c_->rsp + 0x30ull);
+    const float *sc = (const float *)(uintptr_t)rd64(c_->rsp + 0x38ull);
+    terrain_sobel_native((float *)(uintptr_t)c_->rcx, (int32_t)R32(c_->rdx), (int32_t)R32(c_->r8),
+                         (int32_t)R32(c_->r9), (int32_t)rd32(c_->rsp + 0x28ull), *hptr, sc[0], sc[1], sc[2]);
+    c_->rax = c_->rcx;
+    c_->rsp += 8;
+}"""
+
+TERRAIN_INTERP_NORMAL_BODY = """{
+    /* Native Unity Heightmap::GetInterpolatedNormal (L_0001406A1D90). */
+    const uint8_t *hm = (const uint8_t *)(uintptr_t)c_->rcx;
+    float *out = (float *)(uintptr_t)c_->rdx;
+    float u = c_->xmm[2].f32[0], v = c_->xmm[3].f32[0];
+    int32_t h = *(const int32_t *)(hm + 0x78);
+    int32_t w = *(const int32_t *)(hm + 0x7C);
+    float sx = *(const float *)(hm + 0x88);
+    float sy = *(const float *)(hm + 0x8C) / 32766.0f;
+    float sz = *(const float *)(hm + 0x90);
+    const int16_t *heights = *(const int16_t *const *)(hm + 0x08);
+    float fx = (float)(h - 1) * u, fy = (float)(w - 1) * v;
+    int32_t ix = (int32_t)fx, iy = (int32_t)fy;
+    float tx = fx - (float)ix, ty = fy - (float)iy;
+    float omt_x = 1.0f - tx, omt_y = 1.0f - ty;
+    float n00[3], n10[3], n01[3], n11[3];
+    terrain_sobel_native(n00, ix,     iy,     h, w, heights, sx, sy, sz);
+    terrain_sobel_native(n10, ix + 1, iy,     h, w, heights, sx, sy, sz);
+    terrain_sobel_native(n01, ix,     iy + 1, h, w, heights, sx, sy, sz);
+    terrain_sobel_native(n11, ix + 1, iy + 1, h, w, heights, sx, sy, sz);
+    float ax = n00[0] * omt_x + n10[0] * tx, ay = n00[1] * omt_x + n10[1] * tx, az = n00[2] * omt_x + n10[2] * tx;
+    float bx = n01[0] * omt_x + n11[0] * tx, by = n01[1] * omt_x + n11[1] * tx, bz = n01[2] * omt_x + n11[2] * tx;
+    float nx = ax * omt_y + bx * ty, ny = ay * omt_y + by * ty, nz = az * omt_y + bz * ty;
+    float len2 = nx * nx + ny * ny + nz * nz;
+    float inv = (len2 != 0.0f) ? (1.0f / sqrtf(len2)) : len2;
+    out[0] = nx * inv; out[1] = ny * inv; out[2] = nz * inv;
+    c_->rax = c_->rdx;
+    c_->rsp += 8;
+}"""
+
 PATCHES = [
+    ("gen/TheForest/recomp_funcs_0002.c", "L_000140049FD0", AABB_ENCAPSULATE_BODY, ""),
     ("gen/TheForest/recomp_funcs_0023.c", "L_0001402C1C00", TLS_GFX_BODY, ""),
     ("gen/TheForest/recomp_funcs_0036.c", "L_000140426D00", SKIN4_MAT_BODY, "#ifdef __ARM_NEON\n#include <arm_neon.h>\n#endif"),
     ("gen/TheForest/recomp_funcs_0036.c", "L_000140427B70", SKIN4_PNT_BODY, "#include <string.h>\n#ifdef __ARM_NEON\n#include <arm_neon.h>\n#endif"),
+    ("gen/TheForest/recomp_funcs_0056.c", "L_0001406A1240", TERRAIN_SOBEL_BODY, TERRAIN_SOBEL_HELPER),
+    ("gen/TheForest/recomp_funcs_0056.c", "L_0001406A1D90", TERRAIN_INTERP_NORMAL_BODY, ""),
     ("gen/TheForest/recomp_funcs_0093.c", "L_000140A0CB90", MEMMOVE_BODY, "#include <string.h>"),
     ("gen/TheForest/recomp_funcs_0093.c", "L_000140A0CFA0", MEMSET_BODY, "#include <string.h>"),
     ("gen/TheForest/recomp_funcs_0094.c", "L_000140A0F550", CHKSTK_BODY, ""),

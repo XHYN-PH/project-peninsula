@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern void w64_cs_enter_fast(uint64_t cs);
 extern void w64_cs_leave_fast(uint64_t cs);
@@ -302,10 +303,13 @@ static inline int se_hle_fast(SeCpu *sc, uint64_t target)
     case W64_HLE_FAST_WAKE_CV:     w64_wake_cv_fast(sc->r[1]); break;
     case W64_HLE_FAST_WAKE_ALL_CV: w64_wake_all_cv_fast(sc->r[1]); break;
     case W64_HLE_FAST_GET_TID:     sc->r[0] = (uint32_t)w64_thread_id(); break;
-    case W64_HLE_FAST_QPC:
+    case W64_HLE_FAST_QPC: {
+        extern volatile int g_w64_paused;
+        if (__builtin_expect(g_w64_paused, 0)) usleep(2000);
         if (sc->r[1]) wr64(sc->r[1], w64_qpc());
         sc->r[0] = 1;
         break;
+    }
     case W64_HLE_FAST_LDIV: {
         int32_t num = (int32_t)sc->r[1], den = (int32_t)sc->r[2];
         int32_t q = 0, r = 0;
@@ -465,6 +469,12 @@ static int32_t se_dispatch_bridge(SeCpu *sc, uint64_t target)
     } else if (__builtin_expect(w64_native_call_fast_r(sc->r, sc->xmm, target), 1)) {
         sc->rip = ret_addr;
         return SE_OK;
+    } else {
+        extern int w64_hle_forest_fast_se(uint64_t *r, uint8_t xmm[16][16], uint64_t target);
+        if (__builtin_expect(w64_hle_forest_fast_se(sc->r, sc->xmm, target), 0)) {
+            sc->rip = ret_addr;
+            return SE_OK;
+        }
     }
     CPU *c = (CPU *)sc->execution_context;
     if (!c) c = w64_cpu();

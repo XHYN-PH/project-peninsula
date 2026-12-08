@@ -1051,6 +1051,407 @@ replace("src/dxvk/dxvk_context.cpp",
         "    m_state.vi.vertexBuffers[binding] = buffer;\n"
         "    m_flags.set(DxvkContextFlag::GpDirtyVertexBuffers);")
 
+# ---- AMD FidelityFX CAS sharpening in DXVK 1.9.2 present shaders (HP_CAS_SHARPEN + hp_dxvk_cas_set) ----
+replace("src/dxvk/shaders/dxvk_present_frag.frag",
+        "layout(push_constant)\nuniform present_info_t {\n  ivec2 src_offset;\n  ivec2 dst_offset;\n};\n\nvoid main() {\n  ivec2 coord = ivec2(gl_FragCoord.xy) + src_offset - dst_offset;\n  o_color = texelFetch(s_image, coord, 0);",
+        "layout(push_constant)\nuniform present_info_t {\n  ivec2 src_offset;\n  ivec2 dst_offset;\n  float cas_sharpness;\n  uint  cas_pad;\n};\n\nvoid main() {\n  ivec2 coord = ivec2(gl_FragCoord.xy) + src_offset - dst_offset;\n  o_color = texelFetch(s_image, coord, 0);\n"
+        "  if (cas_sharpness > 0.001f) {\n"
+        "    ivec2 sz = textureSize(s_image, 0) - ivec2(1);\n"
+        "    vec3 e = o_color.rgb;\n"
+        "    vec3 b = texelFetch(s_image, clamp(coord + ivec2( 0, -1), ivec2(0), sz), 0).rgb;\n"
+        "    vec3 d = texelFetch(s_image, clamp(coord + ivec2(-1,  0), ivec2(0), sz), 0).rgb;\n"
+        "    vec3 f = texelFetch(s_image, clamp(coord + ivec2( 1,  0), ivec2(0), sz), 0).rgb;\n"
+        "    vec3 h = texelFetch(s_image, clamp(coord + ivec2( 0,  1), ivec2(0), sz), 0).rgb;\n"
+        "    vec3 mn = min(min(min(d, e), min(f, b)), h);\n"
+        "    vec3 mx = max(max(max(d, e), max(f, b)), h);\n"
+        "    vec3 amp = sqrt(clamp(min(mn, max(vec3(0.0f), 1.0f - mx)) / max(mx, vec3(1e-5f)), 0.0f, 1.0f));\n"
+        "    float peak = -1.0f / mix(8.0f, 5.0f, clamp(cas_sharpness, 0.0f, 1.0f));\n"
+        "    vec3 w = amp * peak;\n"
+        "    o_color.rgb = clamp((b * w + d * w + f * w + h * w + e) / (1.0f + 4.0f * w), 0.0f, 1.0f);\n"
+        "  }")
+replace("src/dxvk/shaders/dxvk_present_frag_blit.frag",
+        "layout(push_constant)\nuniform present_info_t {\n  ivec2 src_offset;\n  uvec2 src_extent;\n};\n\nvoid main() {\n  vec2 coord = vec2(src_offset) + vec2(src_extent) * i_coord;\n  o_color = textureLod(s_image, coord, 0.0f);",
+        "layout(push_constant)\nuniform present_info_t {\n  ivec2 src_offset;\n  uvec2 src_extent;\n  float cas_sharpness;\n  uint  cas_pad;\n};\n\nvoid main() {\n  vec2 coord = vec2(src_offset) + vec2(src_extent) * i_coord;\n  o_color = textureLod(s_image, coord, 0.0f);\n"
+        "  if (cas_sharpness > 0.001f) {\n"
+        "    vec2 lo = vec2(src_offset) + vec2(0.5f);\n"
+        "    vec2 hi = vec2(src_offset) + vec2(src_extent) - vec2(0.5f);\n"
+        "    vec3 e = o_color.rgb;\n"
+        "    vec3 b = textureLod(s_image, clamp(coord + vec2( 0.0f, -1.0f), lo, hi), 0.0f).rgb;\n"
+        "    vec3 d = textureLod(s_image, clamp(coord + vec2(-1.0f,  0.0f), lo, hi), 0.0f).rgb;\n"
+        "    vec3 f = textureLod(s_image, clamp(coord + vec2( 1.0f,  0.0f), lo, hi), 0.0f).rgb;\n"
+        "    vec3 h = textureLod(s_image, clamp(coord + vec2( 0.0f,  1.0f), lo, hi), 0.0f).rgb;\n"
+        "    vec3 mn = min(min(min(d, e), min(f, b)), h);\n"
+        "    vec3 mx = max(max(max(d, e), max(f, b)), h);\n"
+        "    vec3 amp = sqrt(clamp(min(mn, max(vec3(0.0f), 1.0f - mx)) / max(mx, vec3(1e-5f)), 0.0f, 1.0f));\n"
+        "    float peak = -1.0f / mix(8.0f, 5.0f, clamp(cas_sharpness, 0.0f, 1.0f));\n"
+        "    vec3 w = amp * peak;\n"
+        "    o_color.rgb = clamp((b * w + d * w + f * w + h * w + e) / (1.0f + 4.0f * w), 0.0f, 1.0f);\n"
+        "  }")
+replace("src/dxvk/dxvk_swapchain_blitter.h",
+        "    struct PresenterArgs {\n"
+        "      VkOffset2D srcOffset;\n"
+        "      union {\n"
+        "        VkExtent2D srcExtent;\n"
+        "        VkOffset2D dstOffset;\n"
+        "      };\n"
+        "    };",
+        "    struct PresenterArgs {\n"
+        "      VkOffset2D srcOffset;\n"
+        "      union {\n"
+        "        VkExtent2D srcExtent;\n"
+        "        VkOffset2D dstOffset;\n"
+        "      };\n"
+        "      float      casSharpness;\n"
+        "      uint32_t   casPad;\n"
+        "    };")
+replace("src/dxvk/dxvk_swapchain_blitter.cpp",
+        '#include "dxvk_swapchain_blitter.h"',
+        '#include "dxvk_swapchain_blitter.h"\n'
+        '#include <algorithm>\n#include <atomic>\n#include <cstdlib>\n\n'
+        'static std::atomic<float> g_hp_cas_sharpness{-1.0f};\n'
+        'extern "C" void hp_dxvk_cas_set(float s) {\n'
+        '  g_hp_cas_sharpness.store(std::clamp(s, 0.0f, 1.0f), std::memory_order_relaxed);\n'
+        '}\n'
+        'static inline float hp_dxvk_cas_get() {\n'
+        '  float v = g_hp_cas_sharpness.load(std::memory_order_relaxed);\n'
+        '  if (v < 0.0f) {\n'
+        '    const char* e = std::getenv("HP_CAS_SHARPEN");\n'
+        '    v = (e && *e) ? std::clamp(float(std::atof(e)), 0.0f, 1.0f) : 0.0f;\n'
+        '    g_hp_cas_sharpness.store(v, std::memory_order_relaxed);\n'
+        '  }\n'
+        '  return v;\n'
+        '}')
+replace("src/dxvk/dxvk_swapchain_blitter.cpp",
+        "    if (dstRect.extent == srcRect.extent)\n"
+        "      args.dstOffset = dstRect.offset;\n"
+        "    else\n"
+        "      args.srcExtent = srcRect.extent;\n\n"
+        "    ctx->pushConstants(0, sizeof(args), &args);",
+        "    if (dstRect.extent == srcRect.extent)\n"
+        "      args.dstOffset = dstRect.offset;\n"
+        "    else\n"
+        "      args.srcExtent = srcRect.extent;\n"
+        "    args.casSharpness = hp_dxvk_cas_get();\n"
+        "    args.casPad = 0u;\n\n"
+        "    ctx->pushConstants(0, sizeof(args), &args);")
+
+# ---- Optional FP16 (RelaxedPrecision) SPIR-V fragment ALU pass (HP_DXVK_FP16=1) ----
+replace("src/dxbc/dxbc_compiler.cpp",
+        '#include "dxbc_compiler.h"',
+        '#include "dxbc_compiler.h"\n#include <cstdlib>\n\n'
+        'static inline bool hpFp16FragmentEnabled() {\n'
+        '  static int s_fp16 = -1;\n'
+        '  if (s_fp16 < 0) {\n'
+        '    const char* e = std::getenv("HP_DXVK_FP16");\n'
+        '    s_fp16 = (e && *e && std::atoi(e) != 0) ? 1 : 0;\n'
+        '  }\n'
+        '  return s_fp16 != 0;\n'
+        '}')
+replace("src/dxbc/dxbc_compiler.cpp",
+        "    if (ins.controls.precise() || m_precise)\n"
+        "      m_module.decorate(dst.id, spv::DecorationNoContraction);",
+        "    if (ins.controls.precise() || m_precise) {\n"
+        "      m_module.decorate(dst.id, spv::DecorationNoContraction);\n"
+        "    } else if (m_programInfo.type() == DxbcProgramType::PixelShader\n"
+        "            && dst.type.ctype == DxbcScalarType::Float32\n"
+        "            && ins.op != DxbcOpcode::Mov\n"
+        "            && ins.dst[0].type != DxbcOperandType::OutputDepth\n"
+        "            && ins.dst[0].type != DxbcOperandType::OutputDepthGe\n"
+        "            && ins.dst[0].type != DxbcOperandType::OutputDepthLe\n"
+        "            && hpFp16FragmentEnabled()) {\n"
+        "      m_module.decorate(dst.id, spv::DecorationRelaxedPrecision);\n"
+        "    }",
+        count=0)
+
+# ---- Mobile TBDR optimizations for DXVK 1.9.2 (NO_ROBUST, RP_OPT, STORE_OP_NONE, LOAD_OP_DONT_CARE) ----
+replace("src/d3d11/d3d11_device.cpp",
+        "    enabled.core.features.robustBufferAccess                      = VK_TRUE;\n",
+        "    const std::string hpNoRobEnv = env::getEnvVar(\"HP_DXVK_NO_ROBUST\");\n"
+        "#ifdef __ANDROID__\n"
+        "    const bool hpNoRobust = hpNoRobEnv.empty() || hpNoRobEnv != \"0\";\n"
+        "#else\n"
+        "    const bool hpNoRobust = !hpNoRobEnv.empty() && hpNoRobEnv != \"0\";\n"
+        "#endif\n"
+        "    enabled.core.features.robustBufferAccess                      = hpNoRobust ? VK_FALSE : VK_TRUE;\n")
+replace("src/d3d11/d3d11_device.cpp",
+        "    enabled.extRobustness2.robustBufferAccess2                    = supported.extRobustness2.robustBufferAccess2;\n"
+        "    enabled.extRobustness2.robustImageAccess2                     = supported.extRobustness2.robustImageAccess2;\n",
+        "    enabled.extRobustness2.robustBufferAccess2                    = hpNoRobust ? VK_FALSE : supported.extRobustness2.robustBufferAccess2;\n"
+        "    enabled.extRobustness2.robustImageAccess2                     = hpNoRobust ? VK_FALSE : supported.extRobustness2.robustImageAccess2;\n"
+        "    if (hpNoRobust) Logger::info(\"hp: robustBuffer/ImageAccess disabled on Android (nullDescriptor kept)\");\n")
+replace("src/d3d11/d3d11_options.cpp",
+        "    this->invariantPosition     = config.getOption<bool>(\"d3d11.invariantPosition\", true);\n",
+        "#ifdef __ANDROID__\n"
+        "    this->invariantPosition     = config.getOption<bool>(\"d3d11.invariantPosition\", false);\n"
+        "#else\n"
+        "    this->invariantPosition     = config.getOption<bool>(\"d3d11.invariantPosition\", true);\n"
+        "#endif\n")
+replace("src/dxvk/dxvk_extensions.h",
+        "    DxvkExt khrCreateRenderPass2              = { VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,                DxvkExtMode::Optional };\n",
+        "    DxvkExt khrCreateRenderPass2              = { VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,                DxvkExtMode::Optional };\n"
+        "    DxvkExt extLoadStoreOpNone                = { \"VK_EXT_load_store_op_none\",                              DxvkExtMode::Optional };\n"
+        "    DxvkExt qcomRenderPassStoreOps            = { VK_QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME,             DxvkExtMode::Optional };\n")
+replace("src/dxvk/dxvk_adapter.cpp",
+        "    std::array<DxvkExt*, 28> devExtensionList = {{\n",
+        "    std::array<DxvkExt*, 30> devExtensionList = {{\n")
+replace("src/dxvk/dxvk_adapter.cpp",
+        "      &devExtensions.khrCreateRenderPass2,\n",
+        "      &devExtensions.khrCreateRenderPass2,\n"
+        "      &devExtensions.extLoadStoreOpNone,\n"
+        "      &devExtensions.qcomRenderPassStoreOps,\n")
+replace("src/dxvk/dxvk_renderpass.h",
+        "    DxvkRenderPass(\n"
+        "      const Rc<vk::DeviceFn>&       vkd,\n"
+        "      const DxvkRenderPassFormat&   fmt);\n",
+        "    DxvkRenderPass(\n"
+        "      const Rc<vk::DeviceFn>&       vkd,\n"
+        "      const DxvkRenderPassFormat&   fmt,\n"
+        "            bool                    hasStoreOpNone = false);\n")
+replace("src/dxvk/dxvk_renderpass.h",
+        "    Rc<vk::DeviceFn>        m_vkd;\n"
+        "    DxvkRenderPassFormat    m_format;\n"
+        "    VkRenderPass            m_default;\n",
+        "    Rc<vk::DeviceFn>        m_vkd;\n"
+        "    DxvkRenderPassFormat    m_format;\n"
+        "    bool                    m_hasStoreOpNone;\n"
+        "    VkRenderPass            m_default;\n")
+replace("src/dxvk/dxvk_renderpass.h",
+        "    const Rc<vk::DeviceFn> m_vkd;\n",
+        "    const Rc<vk::DeviceFn> m_vkd;\n"
+        "    bool                   m_hasStoreOpNone = false;\n")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "#include \"dxvk_renderpass.h\"\n",
+        "#include \"dxvk_renderpass.h\"\n#include <cstdlib>\n")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "  DxvkRenderPass::DxvkRenderPass(\n"
+        "    const Rc<vk::DeviceFn>&       vkd,\n"
+        "    const DxvkRenderPassFormat&   fmt)\n"
+        "  : m_vkd(vkd), m_format(fmt),\n"
+        "    m_default(createRenderPass(DxvkRenderPassOps())) {",
+        "  DxvkRenderPass::DxvkRenderPass(\n"
+        "    const Rc<vk::DeviceFn>&       vkd,\n"
+        "    const DxvkRenderPassFormat&   fmt,\n"
+        "          bool                    hasStoreOpNone)\n"
+        "  : m_vkd(vkd), m_format(fmt),\n"
+        "    m_hasStoreOpNone(hasStoreOpNone),\n"
+        "    m_default(createRenderPass(DxvkRenderPassOps())) {")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "      desc.loadOp         = ops.depthOps.loadOpD;\n"
+        "      desc.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;\n"
+        "      desc.stencilLoadOp  = ops.depthOps.loadOpS;\n"
+        "      desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;\n",
+        "      static int tbdrStore = -1;\n"
+        "      if (tbdrStore < 0) { const char* e = getenv(\"HP_DXVK_TBDR_OPT\"); tbdrStore = (e && *e) ? atoi(e) : 1; }\n"
+        "      bool roD = m_hasStoreOpNone && tbdrStore > 0\n"
+        "              && (m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL\n"
+        "               || m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);\n"
+        "      bool roS = m_hasStoreOpNone && tbdrStore > 0\n"
+        "              && (m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL\n"
+        "               || m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL);\n"
+        "      desc.loadOp         = ops.depthOps.loadOpD;\n"
+        "      desc.storeOp        = roD ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n"
+        "      desc.stencilLoadOp  = ops.depthOps.loadOpS;\n"
+        "      desc.stencilStoreOp = roS ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "  DxvkRenderPassPool::DxvkRenderPassPool(const DxvkDevice* device)\n"
+        "  : m_vkd(device->vkd()) {\n"
+        "    \n"
+        "  }",
+        "  DxvkRenderPassPool::DxvkRenderPassPool(const DxvkDevice* device)\n"
+        "  : m_vkd(device->vkd()) {\n"
+        "    m_hasStoreOpNone = device->extensions().qcomRenderPassStoreOps\n"
+        "                    || device->extensions().extLoadStoreOpNone;\n"
+        "    if (m_hasStoreOpNone)\n"
+        "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n"
+        "  }")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "      std::tuple(m_vkd, fmt));",
+        "      std::tuple(m_vkd, fmt, m_hasStoreOpNone));")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "    if (ops.barrier.srcStages & (\n"
+        "          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)) {\n"
+        "      subpassDeps[subpassDepCount++] = { 0, 0,\n"
+        "        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,\n"
+        "        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,\n"
+        "        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,\n"
+        "        VK_ACCESS_SHADER_READ_BIT,\n"
+        "        VK_DEPENDENCY_BY_REGION_BIT };\n"
+        "    }\n\n"
+        "    if (ops.barrier.srcStages && ops.barrier.dstStages) {\n"
+        "      subpassDeps[subpassDepCount++] = {\n"
+        "        0, VK_SUBPASS_EXTERNAL,\n"
+        "        ops.barrier.srcStages,\n"
+        "        ops.barrier.dstStages,\n"
+        "        ops.barrier.srcAccess,\n"
+        "        ops.barrier.dstAccess, 0 };\n"
+        "    }",
+        "    static int rpOpt = -1;\n"
+        "    if (rpOpt < 0) {\n"
+        "      const char* e = getenv(\"HP_DXVK_RP_OPT\");\n"
+        "#ifdef __ANDROID__\n"
+        "      rpOpt = (e && *e) ? atoi(e) : 2;\n"
+        "#else\n"
+        "      rpOpt = (e && *e) ? atoi(e) : 0;\n"
+        "#endif\n"
+        "    }\n"
+        "    if (rpOpt < 1 && (ops.barrier.srcStages & (\n"
+        "          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT))) {\n"
+        "      subpassDeps[subpassDepCount++] = { 0, 0,\n"
+        "        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,\n"
+        "        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,\n"
+        "        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,\n"
+        "        VK_ACCESS_SHADER_READ_BIT,\n"
+        "        VK_DEPENDENCY_BY_REGION_BIT };\n"
+        "    }\n\n"
+        "    if (ops.barrier.srcStages && ops.barrier.dstStages) {\n"
+        "      VkPipelineStageFlags srcS = ops.barrier.srcStages;\n"
+        "      VkPipelineStageFlags dstS = ops.barrier.dstStages;\n"
+        "      if (rpOpt >= 2 && renderStages) {\n"
+        "        if (srcS == VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT) srcS = renderStages;\n"
+        "        if (dstS == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)\n"
+        "          dstS = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT\n"
+        "               | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT\n"
+        "               | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT\n"
+        "               | VK_PIPELINE_STAGE_TRANSFER_BIT;\n"
+        "      }\n"
+        "      subpassDeps[subpassDepCount++] = {\n"
+        "        0, VK_SUBPASS_EXTERNAL,\n"
+        "        srcS, dstS,\n"
+        "        ops.barrier.srcAccess,\n"
+        "        ops.barrier.dstAccess, 0 };\n"
+        "    }")
+replace("src/dxvk/dxvk_shader.h",
+        "    ExportsViewportIndexLayerFromVertexStage,\n  };",
+        "    ExportsViewportIndexLayerFromVertexStage,\n    HasDiscard,\n  };")
+replace("src/dxvk/dxvk_shader.cpp",
+        "      if (ins.opCode() == spv::OpCapability) {\n",
+        "      if (ins.opCode() == spv::OpKill || ins.opCode() == spv::OpDemoteToHelperInvocationEXT)\n"
+        "        m_flags.set(DxvkShaderFlag::HasDiscard);\n\n"
+        "      if (ins.opCode() == spv::OpCapability) {\n")
+replace("src/dxvk/dxvk_context.h",
+        "    std::vector<DxvkDeferredClear> m_deferredClears;\n",
+        "    std::vector<DxvkDeferredClear> m_deferredClears;\n"
+        "    bool                           m_hpFsOpaqueHint = false;\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::draw(\n"
+        "          uint32_t vertexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstVertex,\n"
+        "          uint32_t firstInstance) {\n"
+        "    if (this->commitGraphicsState<false, false>()) {\n",
+        "  static bool hpTbdrOptEnabled() {\n"
+        "    static int on = -1;\n"
+        "    if (on < 0) {\n"
+        "      const char* e = getenv(\"HP_DXVK_TBDR_OPT\");\n"
+        "#ifdef __ANDROID__\n"
+        "      on = (e && *e) ? atoi(e) : 1;\n"
+        "#else\n"
+        "      on = (e && *e) ? atoi(e) : 0;\n"
+        "#endif\n"
+        "    }\n"
+        "    return on > 0;\n"
+        "  }\n\n"
+        "  static uint32_t hpFormatChannelMask(VkFormat fmt) {\n"
+        "    switch (fmt) {\n"
+        "      case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8_SRGB:\n"
+        "      case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT: case VK_FORMAT_R16_SFLOAT:\n"
+        "      case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32_SFLOAT: return 0x1u;\n"
+        "      case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:\n"
+        "      case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16_SFLOAT:\n"
+        "      case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32_SFLOAT: return 0x3u;\n"
+        "      case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:\n"
+        "      case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_B5G6R5_UNORM_PACK16:\n"
+        "      case VK_FORMAT_R8G8B8_UNORM: case VK_FORMAT_R16G16B16_SFLOAT: case VK_FORMAT_R32G32B32_SFLOAT: return 0x7u;\n"
+        "      default: return 0xFu;\n"
+        "    }\n"
+        "  }\n\n"
+        "  void DxvkContext::draw(\n"
+        "          uint32_t vertexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstVertex,\n"
+        "          uint32_t firstInstance) {\n"
+        "    m_hpFsOpaqueHint = instanceCount == 1 && (vertexCount == 3 || vertexCount == 4 || vertexCount == 6);\n"
+        "    bool hpOk = this->commitGraphicsState<false, false>();\n"
+        "    m_hpFsOpaqueHint = false;\n"
+        "    if (hpOk) {\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::drawIndexed(\n"
+        "          uint32_t indexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstIndex,\n"
+        "          uint32_t vertexOffset,\n"
+        "          uint32_t firstInstance) {\n"
+        "    if (this->commitGraphicsState<true, false>()) {\n",
+        "  void DxvkContext::drawIndexed(\n"
+        "          uint32_t indexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstIndex,\n"
+        "          uint32_t vertexOffset,\n"
+        "          uint32_t firstInstance) {\n"
+        "    m_hpFsOpaqueHint = instanceCount == 1 && (indexCount == 3 || indexCount == 4 || indexCount == 6);\n"
+        "    bool hpOk = this->commitGraphicsState<true, false>();\n"
+        "    m_hpFsOpaqueHint = false;\n"
+        "    if (hpOk) {\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "    if (m_flags.test(DxvkContextFlag::GpDirtyFramebuffer))\n"
+        "      this->updateFramebuffer();\n\n"
+        "    if (!m_flags.test(DxvkContextFlag::GpRenderPassBound))\n"
+        "      this->startRenderPass();\n",
+        "    const bool hpSameSuspendedFb = m_flags.test(DxvkContextFlag::GpRenderPassSuspended)\n"
+        "                                && m_state.om.framebuffer != nullptr\n"
+        "                                && m_state.om.framebuffer->hasTargets(m_state.om.renderTargets);\n"
+        "    const bool hpFreshFb = !hpSameSuspendedFb\n"
+        "                        && (m_flags.test(DxvkContextFlag::GpDirtyFramebuffer)\n"
+        "                         || !m_flags.test(DxvkContextFlag::GpRenderPassBound));\n"
+        "    if (m_flags.test(DxvkContextFlag::GpDirtyFramebuffer))\n"
+        "      this->updateFramebuffer();\n\n"
+        "    if (!m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
+        "      if (m_hpFsOpaqueHint && hpFreshFb && m_state.om.framebuffer != nullptr && hpTbdrOptEnabled()) {\n"
+        "        VkPrimitiveTopology topo = m_state.gp.state.ia.primitiveTopology();\n"
+        "        bool triTopo = (topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);\n"
+        "        bool depthNoClip = !m_state.gp.state.ds.enableDepthTest()\n"
+        "                        || m_state.gp.state.ds.depthCompareOp() == VK_COMPARE_OP_ALWAYS;\n"
+        "        if (triTopo\n"
+        "         && m_state.gp.state.il.bindingCount() == 0\n"
+        "         && m_state.gp.shaders.fs != nullptr\n"
+        "         && !m_state.gp.shaders.fs->flags().test(DxvkShaderFlag::HasDiscard)\n"
+        "         && depthNoClip\n"
+        "         && !m_state.gp.state.ds.enableStencilTest()\n"
+        "         && m_state.gp.state.rs.viewportCount() >= 1) {\n"
+        "          const DxvkFramebufferSize fbSz = m_state.om.framebuffer->size();\n"
+        "          const VkViewport& vp = m_state.vp.viewports[0];\n"
+        "          const VkRect2D& sc = m_state.vp.scissorRects[0];\n"
+        "          float vpH = vp.height < 0.0f ? -vp.height : vp.height;\n"
+        "          float vpY = vp.height < 0.0f ? (vp.y + vp.height) : vp.y;\n"
+        "          bool fullVp = vp.x <= 0.5f && vpY <= 0.5f\n"
+        "                     && (vp.x + vp.width) >= float(fbSz.width) - 0.5f\n"
+        "                     && (vpY + vpH) >= float(fbSz.height) - 0.5f\n"
+        "                     && sc.offset.x <= 0 && sc.offset.y <= 0\n"
+        "                     && (sc.offset.x + int32_t(sc.extent.width)) >= int32_t(fbSz.width)\n"
+        "                     && (sc.offset.y + int32_t(sc.extent.height)) >= int32_t(fbSz.height);\n"
+        "          if (fullVp) {\n"
+        "            uint32_t outSlots = m_state.gp.shaders.fs->interfaceSlots().outputSlots;\n"
+        "            for (uint32_t ci = 0; ci < MaxNumRenderTargets; ci++) {\n"
+        "              const DxvkAttachment& att = m_state.om.framebuffer->getColorTarget(ci);\n"
+        "              if (att.view == nullptr) continue;\n"
+        "              if (m_state.om.renderPassOps.colorOps[ci].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD) continue;\n"
+        "              if (att.view->imageInfo().type == VK_IMAGE_TYPE_3D || att.view->info().numLayers != 1) continue;\n"
+        "              if (m_state.gp.state.omBlend[ci].blendEnable()) continue;\n"
+        "              if (!(outSlots & (1u << ci))) continue;\n"
+        "              uint32_t needMask = hpFormatChannelMask(att.view->info().format);\n"
+        "              if ((m_state.gp.state.omBlend[ci].colorWriteMask() & needMask) != needMask) continue;\n"
+        "              m_state.om.renderPassOps.colorOps[ci].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;\n"
+        "            }\n"
+        "          }\n"
+        "        }\n"
+        "      }\n"
+        "      this->startRenderPass();\n"
+        "    }\n")
+
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-hp-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")
 (args.output / "PREPARE_SHA256").write_text(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest() + "\n")

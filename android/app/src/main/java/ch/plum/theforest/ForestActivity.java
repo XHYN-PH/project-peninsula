@@ -107,6 +107,7 @@ public class ForestActivity extends SDLActivity {
     static native void nativeBindHost();
     static native void nativeSetRumbleMode(int mode);
     static native void nativeSetMouseSens(float sens);
+    static native void nativeSetCasSharpen(float strength);
     static native int nativeGetFpsTenths();
     static native String nativeGetDxvkName();
     static native void nativeSetVulkanDriver(String hookLibDir, String driverDir, String driverLib, String mode, boolean turbo);
@@ -257,6 +258,8 @@ public class ForestActivity extends SDLActivity {
         boolean fpsHud = prefs.getBoolean(Launcher.PREF_FPS_HUD, false);
         boolean perfLog = prefs.getBoolean(Launcher.PREF_PERF_LOG, true);
         boolean tbdrSafe = prefs.getBoolean(Launcher.PREF_TBDR_SAFE, false);
+        boolean fp16Frag = prefs.getBoolean(Launcher.PREF_FP16_FRAG, false);
+        float casSharpen = prefs.getFloat(Launcher.PREF_CAS_SHARPEN, 0.0f);
         String dxvkThreads = prefs.getString(Launcher.PREF_DXVK_THREADS, Launcher.DXVK_THREADS_DEFAULT);
         String cpuWorkers = prefs.getString(Launcher.PREF_CPU_WORKERS, Launcher.CPU_WORKERS_MAX);
         String fpsCap = prefs.getString(Launcher.PREF_FPS_CAP, Launcher.FPS_CAP_60);
@@ -273,6 +276,8 @@ public class ForestActivity extends SDLActivity {
         nativeSetenv("HP_STUTTER", perfLog ? "1" : "0");
         nativeSetenv("W64_PROF", perfLog ? "1" : "0");
         nativeSetenv("HP_TBDR_SAFE", tbdrSafe ? "1" : "0");
+        nativeSetenv("HP_DXVK_FP16", fp16Frag ? "1" : "0");
+        nativeSetenv("HP_CAS_SHARPEN", String.format(Locale.US, "%.2f", casSharpen));
         nativeSetenv("HP_MAX_FRAME_LATENCY", String.valueOf(frameQueue));
         nativeSetenv("TF_DXVK_BACKEND", dxvkVer != null ? dxvkVer : Launcher.DXVK_VER_192);
         nativeSetenv("TF_DXVK_ASYNC", dxvkAsync != null ? dxvkAsync : Launcher.DXVK_ASYNC_GPL);
@@ -362,7 +367,9 @@ public class ForestActivity extends SDLActivity {
         }
 
         int maxW;
-        if (Launcher.RES_900P.equals(resPreset)) maxW = 1600;
+        if (Launcher.RES_540P.equals(resPreset)) maxW = 960;
+        else if (Launcher.RES_640P.equals(resPreset)) maxW = 1136;
+        else if (Launcher.RES_900P.equals(resPreset)) maxW = 1600;
         else if (Launcher.RES_1080P.equals(resPreset)) maxW = 1920;
         else if (Launcher.RES_NATIVE.equals(resPreset)) maxW = viewW;
         else maxW = RENDER_MAX; /* 720p default (1280) */
@@ -375,7 +382,9 @@ public class ForestActivity extends SDLActivity {
         int sw = Math.min(viewW, maxW);
         sw = Math.max(640, (sw / 16) * 16);
         int sh = Math.max(360, Math.round((float) sw * viewH / viewW / 16f) * 16);
-        if (force16x9 && sw == 1280) sh = 720;
+        if (force16x9 && sw == 960) sh = 544;
+        else if (force16x9 && sw == 1136) sh = 640;
+        else if (force16x9 && sw == 1280) sh = 720;
         Log.i("TheForest", "render surface " + sw + "x" + sh + " preset=" + resPreset
                 + " aspect=" + aspectMode + " view=" + viewW + "x" + viewH + " display=" + dispW + "x" + dispH);
         mSurface.getHolder().setFixedSize(sw, sh);

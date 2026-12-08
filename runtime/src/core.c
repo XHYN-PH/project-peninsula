@@ -369,7 +369,9 @@ void w64_add_override(uint64_t va, w64_fn fn, const char *name)
 
 int w64_has_override(uint64_t va)
 {
-    if (getenv("W64_NO_OVERRIDES")) return 0;
+    static int s_no_ovr = -1;
+    if (__builtin_expect(s_no_ovr < 0, 0)) s_no_ovr = getenv("W64_NO_OVERRIDES") != NULL;
+    if (__builtin_expect(s_no_ovr, 0)) return 0;
     for (int k = 0; k < g_novr; k++) if (g_ovr[k].va == va) return 1;
     return 0;
 }
@@ -872,6 +874,7 @@ int w64_load(const char *gamedir)
         { const char *e = getenv("W64_NCPU"); if (e && atoi(e) > 0) v = (uint32_t)atoi(e); }
         memcpy(g_peb + 0xB8, &v, 4);             /* NumberOfProcessors */
     }
+    { extern void w64_hle_forest_init(void) __attribute__((weak)); if (w64_hle_forest_init) w64_hle_forest_init(); }
     ht_build();
 #ifdef W64_LAZY_JIT
     { extern int w64_jit_setup(const char *userdir); if (w64_jit_setup(w64_userdir)) return -1; }

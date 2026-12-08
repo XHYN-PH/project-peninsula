@@ -128,10 +128,13 @@ static SDL_AudioStream *g_astream;
 static int g_ach = 2;
 static pthread_mutex_t g_audio_mu = PTHREAD_MUTEX_INITIALIZER;
 
+extern volatile int g_w64_paused;
+
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
     (void)userdata;
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        g_w64_paused = 1;
         if (g_astream) {
             SDL_PauseAudioStreamDevice(g_astream);
             SDL_ClearAudioStream(g_astream);
@@ -143,6 +146,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
         heap_trim();
         w64_log("[android] paused (surface detached)");
     } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        g_w64_paused = 0;
         attach_surface();
         hp_wsi_pause(0, 0);
         if (g_astream) SDL_ResumeAudioStreamDevice(g_astream);
@@ -466,6 +470,15 @@ JNIEXPORT void JNICALL Java_ch_plum_theforest_ForestActivity_nativeSetMouseSens(
     if (sens < 0.2f) sens = 0.2f;
     if (sens > 4.0f) sens = 4.0f;
     g_mouse_sens = sens;
+}
+
+JNIEXPORT void JNICALL Java_ch_plum_theforest_ForestActivity_nativeSetCasSharpen(JNIEnv *env, jclass cls, jfloat strength)
+{
+    (void)env; (void)cls;
+    extern void hp_dxvk_set_cas(float s);
+    if (strength < 0.0f) strength = 0.0f;
+    if (strength > 1.0f) strength = 1.0f;
+    hp_dxvk_set_cas(strength);
 }
 
 JNIEXPORT jint JNICALL Java_ch_plum_theforest_ForestActivity_nativeGetFpsTenths(JNIEnv *env, jclass cls)
@@ -840,9 +853,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         if (cf) {
             fprintf(cf,
                 "d3d11.relaxedBarriers = %s\n"
+                "d3d11.invariantPosition = %s\n"
                 "d3d11.floatControls = False\n"
                 "dxgi.maxFrameLatency = %d\n",
                 tbdr_safe ? "False" : "True",
+                tbdr_safe ? "True" : "False",
                 frame_q);
             if (vram_mb >= 512) {
                 fprintf(cf, "dxgi.maxDeviceMemory = %d\n", vram_mb);
@@ -902,8 +917,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             if (s >= 0.2f && s <= 4.0f) g_mouse_sens = s;
         }
     }
-    w64_log("[diag] DXVK=%s Async=%s(threads=%d) FrameQ=%d TBDRSafe=%d VRAM=%dMB FPS=%d(%dHz) Rumble=%d Driver=%s",
+    w64_log("[diag] DXVK=%s Async=%s(threads=%d) FrameQ=%d TBDRSafe=%d CAS=%s FP16=%s VRAM=%dMB FPS=%d(%dHz) Rumble=%d Driver=%s",
             hp_dxvk_backend_name(), async_mode, compiler_threads, frame_q, tbdr_safe,
+            getenv("HP_CAS_SHARPEN") ? getenv("HP_CAS_SHARPEN") : "0",
+            getenv("HP_DXVK_FP16") ? getenv("HP_DXVK_FP16") : "0",
             vram_mb, fps_cap, disp_hz, __atomic_load_n(&g_rumble_mode, __ATOMIC_RELAXED),
             hp_vk_active_driver_info());
     w64_log("[android] game %s user %s bcl %s screen %dx%d args %s",

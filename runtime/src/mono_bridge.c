@@ -10,6 +10,7 @@
 #include "w64.h"
 #include <ctype.h>
 #include <dlfcn.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -639,6 +640,25 @@ static void *g_fb_tr_getpos;
 static void *g_fb_tr_getrot;
 static void *g_fb_tr_haschanged;
 static void *g_fb_shader_prop_id;
+static void *g_fb_app_isplaying;
+static void *g_fb_time_fixeddt;
+static void *g_fb_time_unscaled_dt;
+static void *g_fb_time_unscaled_time;
+static void *g_fb_time_scale;
+static void *g_fb_tr_getlocalpos;
+static void *g_fb_tr_getlocalrot;
+static void *g_fb_tr_getlocalscale;
+static void *g_fb_tr_childcount;
+static void *g_fb_tr_parent;
+static void *g_fb_quat_inverse;
+static void *g_fb_quat_toeuler;
+static void *g_fb_quat_fromeuler;
+static void *g_fb_quat_angleaxis;
+static void *g_fb_mat_transpose;
+static void *g_fb_mat_trs;
+static void *g_fb_mathf_closest_pot;
+static void *g_fb_mathf_next_pot;
+static void *g_fb_mathf_is_pot;
 
 static int32_t fast_icall_animcurve_length(void *self)
 {
@@ -982,6 +1002,275 @@ static void fast_icall_tr_getrot(void *self, float *out)
     ((void (*)(void *, float *))g_fb_tr_getrot)(self, out);
 }
 
+/* Round 5: Additional verified hot Unity 5.6.5p4 icalls (Application, Time, Transform local,
+ * Quaternion, Matrix4x4, Mathf) — eliminates top remaining [prof-tramp] hotspots natively on ARM64. */
+static uint8_t fast_icall_app_isplaying(void)
+{
+    return *(const uint8_t *)(uintptr_t)GVA(0x141395568ull);
+}
+
+static float fast_icall_time_fixeddt(void)
+{
+    const uint8_t *tm = (const uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 7 * 8);
+    if (__builtin_expect(tm != NULL, 1))
+        return *(const float *)(tm + 0x48);
+    return ((float (*)(void))g_fb_time_fixeddt)();
+}
+
+static float fast_icall_time_unscaled_dt(void)
+{
+    const uint8_t *tm = (const uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 7 * 8);
+    if (__builtin_expect(tm != NULL, 1))
+        return *(const float *)(tm + 0xAC);
+    return ((float (*)(void))g_fb_time_unscaled_dt)();
+}
+
+static float fast_icall_time_unscaled_time(void)
+{
+    const uint8_t *tm = (const uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 7 * 8);
+    if (__builtin_expect(tm != NULL, 1))
+        return (float)(*(const double *)(tm + 0xA0));
+    return ((float (*)(void))g_fb_time_unscaled_time)();
+}
+
+static float fast_icall_time_scale(void)
+{
+    const uint8_t *tm = (const uint8_t *)(uintptr_t)rd64(GVA(0x14142E8E0ull) + 7 * 8);
+    if (__builtin_expect(tm != NULL, 1))
+        return *(const float *)(tm + 0xF4);
+    return ((float (*)(void))g_fb_time_scale)();
+}
+
+static void fast_icall_tr_getlocalpos(void *self, float *out)
+{
+    if (__builtin_expect(self != NULL && out != NULL, 1)) {
+        const uint8_t *tr = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(tr != NULL, 1)) {
+            const uint8_t *h = *(const uint8_t *const *)(tr + 0x38);
+            int32_t idx = *(const int32_t *)(tr + 0x40);
+            if (__builtin_expect(h != NULL && idx >= 0, 1)) {
+                const unity_trsx_t *trs = *(const unity_trsx_t *const *)(h + 0x08);
+                if (__builtin_expect(trs != NULL, 1)) {
+                    out[0] = trs[idx].t[0];
+                    out[1] = trs[idx].t[1];
+                    out[2] = trs[idx].t[2];
+                    return;
+                }
+            }
+        }
+    }
+    ((void (*)(void *, float *))g_fb_tr_getlocalpos)(self, out);
+}
+
+static void fast_icall_tr_getlocalrot(void *self, float *out)
+{
+    if (__builtin_expect(self != NULL && out != NULL, 1)) {
+        const uint8_t *tr = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(tr != NULL, 1)) {
+            const uint8_t *h = *(const uint8_t *const *)(tr + 0x38);
+            int32_t idx = *(const int32_t *)(tr + 0x40);
+            if (__builtin_expect(h != NULL && idx >= 0, 1)) {
+                const unity_trsx_t *trs = *(const unity_trsx_t *const *)(h + 0x08);
+                if (__builtin_expect(trs != NULL, 1)) {
+                    memcpy(out, trs[idx].q, 16);
+                    return;
+                }
+            }
+        }
+    }
+    ((void (*)(void *, float *))g_fb_tr_getlocalrot)(self, out);
+}
+
+static void fast_icall_tr_getlocalscale(void *self, float *out)
+{
+    if (__builtin_expect(self != NULL && out != NULL, 1)) {
+        const uint8_t *tr = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(tr != NULL, 1)) {
+            const uint8_t *h = *(const uint8_t *const *)(tr + 0x38);
+            int32_t idx = *(const int32_t *)(tr + 0x40);
+            if (__builtin_expect(h != NULL && idx >= 0, 1)) {
+                const unity_trsx_t *trs = *(const unity_trsx_t *const *)(h + 0x08);
+                if (__builtin_expect(trs != NULL, 1)) {
+                    out[0] = trs[idx].s[0];
+                    out[1] = trs[idx].s[1];
+                    out[2] = trs[idx].s[2];
+                    return;
+                }
+            }
+        }
+    }
+    ((void (*)(void *, float *))g_fb_tr_getlocalscale)(self, out);
+}
+
+static int32_t fast_icall_tr_childcount(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        const uint8_t *tr = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(tr != NULL, 1))
+            return *(const int32_t *)(tr + 0x80);
+    }
+    return ((int32_t (*)(void *))g_fb_tr_childcount)(self);
+}
+
+static void *fast_icall_tr_parent(void *self)
+{
+    if (__builtin_expect(self != NULL, 1)) {
+        const uint8_t *tr = *(const uint8_t *const *)((const uint8_t *)self + 0x10);
+        if (__builtin_expect(tr != NULL, 1)) {
+            const uint8_t *par = *(const uint8_t *const *)(tr + 0x90);
+            if (!par) return NULL;
+            if (__builtin_expect(*(const uint32_t *)(par + 0x20) == 2u, 1)) {
+                void *o = *(void *const *)(par + 0x28);
+                if (__builtin_expect(o != NULL, 1)) return o;
+            }
+        }
+    }
+    return ((void *(*)(void *))g_fb_tr_parent)(self);
+}
+
+static void fast_icall_quat_inverse(const float *q, float *out)
+{
+    if (__builtin_expect(q != NULL && out != NULL, 1)) {
+        float x = -q[0], y = -q[1], z = -q[2], w = q[3];
+        out[0] = x; out[1] = y; out[2] = z; out[3] = w;
+        return;
+    }
+    ((void (*)(const float *, float *))g_fb_quat_inverse)(q, out);
+}
+
+static void fast_icall_quat_toeuler(const float *q, float *out)
+{
+    if (__builtin_expect(q != NULL && out != NULL, 1)) {
+        float x = q[0], y = q[1], z = q[2], w = q[3];
+        float len = sqrtf(x * x + y * y + z * z + w * w);
+        if (__builtin_expect(len < 1e-5f, 0)) {
+            x = 0.0f; y = 0.0f; z = 0.0f; w = 1.0f;
+        } else {
+            float inv = 1.0f / len;
+            x *= inv; y *= inv; z *= inv; w *= inv;
+        }
+        float xx = x * x, yy = y * y, zz = z * z, ww = w * w;
+        float wx = w * x, wy = w * y, wz = w * z;
+        float xy = x * y, xz = x * z, yz = y * z;
+        float s = yz - wx;
+        float s2 = 2.0f * s;
+        if (s2 < -1.0f) s2 = -1.0f;
+        else if (s2 > 1.0f) s2 = 1.0f;
+        out[0] = -asinf(s2);
+        if (__builtin_expect(fabsf(s) < 0.499999f, 1)) {
+            out[1] = atan2f(2.0f * (wy + xz), zz - xx - yy + ww);
+            out[2] = atan2f(2.0f * (wz + xy), yy - zz - xx + ww);
+        } else {
+            float a = xy - wz, b = yz + wx, c = wx - yz, d = wz + xy;
+            out[1] = atan2f(a * c + b * d, b * c - a * d);
+            out[2] = 0.0f;
+        }
+        return;
+    }
+    ((void (*)(const float *, float *))g_fb_quat_toeuler)(q, out);
+}
+
+static void fast_icall_quat_fromeuler(const float *e, float *out)
+{
+    if (__builtin_expect(e != NULL && out != NULL, 1)) {
+        float hx = e[0] * 0.5f, hy = e[1] * 0.5f, hz = e[2] * 0.5f;
+        float sx = sinf(hx), cx = cosf(hx);
+        float sy = sinf(hy), cy = cosf(hy);
+        float sz = sinf(hz), cz = cosf(hz);
+        out[0] = cy * sx * cz + sy * cx * sz;
+        out[1] = sy * cx * cz - cy * sx * sz;
+        out[2] = cy * cx * sz - sy * sx * cz;
+        out[3] = cy * cx * cz + sy * sx * sz;
+        return;
+    }
+    ((void (*)(const float *, float *))g_fb_quat_fromeuler)(e, out);
+}
+
+static void fast_icall_quat_angleaxis(float angle, const float *axis, float *out)
+{
+    if (__builtin_expect(axis != NULL && out != NULL, 1)) {
+        float ax = axis[0], ay = axis[1], az = axis[2];
+        float mag = sqrtf(ax * ax + ay * ay + az * az);
+        if (__builtin_expect(mag > 1e-6f, 1)) {
+            float half_rad = (angle / 360.0f) * 3.1415927410125732f;
+            float s = sinf(half_rad) / mag;
+            out[0] = ax * s;
+            out[1] = ay * s;
+            out[2] = az * s;
+            out[3] = cosf(half_rad);
+        } else {
+            out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f; out[3] = 1.0f;
+        }
+        return;
+    }
+    ((void (*)(float, const float *, float *))g_fb_quat_angleaxis)(angle, axis, out);
+}
+
+static void fast_icall_mat_transpose(const float *m, float *out)
+{
+    if (__builtin_expect(m != NULL && out != NULL, 1)) {
+        float t[16];
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 4; c++)
+                t[c * 4 + r] = m[r * 4 + c];
+        memcpy(out, t, 64);
+        return;
+    }
+    ((void (*)(const float *, float *))g_fb_mat_transpose)(m, out);
+}
+
+static void fast_icall_mat_trs(const float *pos, const float *q, const float *s, float *out)
+{
+    if (__builtin_expect(pos != NULL && q != NULL && s != NULL && out != NULL, 1)) {
+        float x = q[0], y = q[1], z = q[2], w = q[3];
+        float x2 = 2.0f * x, y2 = 2.0f * y, z2 = 2.0f * z;
+        float xx = x * x2, yy = y * y2, zz = z * z2;
+        float xy = x * y2, xz = x * z2, yz = y * z2;
+        float wx = w * x2, wy = w * y2, wz = w * z2;
+        float sx = s[0], sy = s[1], sz = s[2];
+        float px = pos[0], py = pos[1], pz = pos[2];
+        out[0]  = (1.0f - (yy + zz)) * sx;
+        out[1]  = (xy + wz) * sx;
+        out[2]  = (xz - wy) * sx;
+        out[3]  = 0.0f;
+        out[4]  = (xy - wz) * sy;
+        out[5]  = (1.0f - (xx + zz)) * sy;
+        out[6]  = (yz + wx) * sy;
+        out[7]  = 0.0f;
+        out[8]  = (xz + wy) * sz;
+        out[9]  = (yz - wx) * sz;
+        out[10] = (1.0f - (xx + yy)) * sz;
+        out[11] = 0.0f;
+        out[12] = px;
+        out[13] = py;
+        out[14] = pz;
+        out[15] = 1.0f;
+        return;
+    }
+    ((void (*)(const float *, const float *, const float *, float *))g_fb_mat_trs)(pos, q, s, out);
+}
+
+static int32_t fast_icall_mathf_next_pot(int32_t value)
+{
+    uint32_t v = (uint32_t)value - 1u;
+    v |= v >> 16; v |= v >> 8; v |= v >> 4; v |= v >> 2; v |= v >> 1;
+    return (int32_t)(v + 1u);
+}
+
+static int32_t fast_icall_mathf_closest_pot(int32_t value)
+{
+    uint32_t v = (uint32_t)value - 1u;
+    v |= v >> 16; v |= v >> 8; v |= v >> 4; v |= v >> 2; v |= v >> 1;
+    uint32_t hi = v + 1u;
+    uint32_t lo = hi >> 1;
+    return ((uint32_t)value - lo < hi - (uint32_t)value) ? (int32_t)lo : (int32_t)hi;
+}
+
+static uint8_t fast_icall_mathf_is_pot(int32_t value)
+{
+    return (uint8_t)(((uint32_t)value & ((uint32_t)value - 1u)) == 0u);
+}
+
 /* Hook called by patched third_party/mono/mono/metadata/icall.c */
 void *w64_mono_wrap_icall(MonoMethod *method, void *addr)
 {
@@ -1042,6 +1331,63 @@ void *w64_mono_wrap_icall(MonoMethod *method, void *addr)
         }
         if (cn && mn && !strcmp(cn, "Shader") && !strcmp(mn, "PropertyToID")) {
             g_fb_shader_prop_id = tramp; return (void *)fast_icall_shader_prop_id;
+        }
+        if (orig_va == 0x1407DE9E0ull && cn && mn && !strcmp(cn, "Application") && !strcmp(mn, "get_isPlaying")) {
+            g_fb_app_isplaying = tramp; return (void *)fast_icall_app_isplaying;
+        }
+        if (orig_va == 0x140803B30ull && cn && mn && !strcmp(cn, "Time") && !strcmp(mn, "get_fixedDeltaTime")) {
+            g_fb_time_fixeddt = tramp; return (void *)fast_icall_time_fixeddt;
+        }
+        if (orig_va == 0x140803AF0ull && cn && mn && !strcmp(cn, "Time") && !strcmp(mn, "get_unscaledDeltaTime")) {
+            g_fb_time_unscaled_dt = tramp; return (void *)fast_icall_time_unscaled_dt;
+        }
+        if (orig_va == 0x140803AB0ull && cn && mn && !strcmp(cn, "Time") && !strcmp(mn, "get_unscaledTime")) {
+            g_fb_time_unscaled_time = tramp; return (void *)fast_icall_time_unscaled_time;
+        }
+        if (orig_va == 0x140803C40ull && cn && mn && !strcmp(cn, "Time") && !strcmp(mn, "get_timeScale")) {
+            g_fb_time_scale = tramp; return (void *)fast_icall_time_scale;
+        }
+        if (orig_va == 0x14080AAD0ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "INTERNAL_get_localPosition")) {
+            g_fb_tr_getlocalpos = tramp; return (void *)fast_icall_tr_getlocalpos;
+        }
+        if (orig_va == 0x14080AC40ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "INTERNAL_get_localRotation")) {
+            g_fb_tr_getlocalrot = tramp; return (void *)fast_icall_tr_getlocalrot;
+        }
+        if (orig_va == 0x14080ACC0ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "INTERNAL_get_localScale")) {
+            g_fb_tr_getlocalscale = tramp; return (void *)fast_icall_tr_getlocalscale;
+        }
+        if (orig_va == 0x1407C34E0ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "get_childCount")) {
+            g_fb_tr_childcount = tramp; return (void *)fast_icall_tr_childcount;
+        }
+        if (orig_va == 0x14080AD30ull && cn && mn && !strcmp(cn, "Transform") && !strcmp(mn, "get_parentInternal")) {
+            g_fb_tr_parent = tramp; return (void *)fast_icall_tr_parent;
+        }
+        if (orig_va == 0x1407EA9D0ull && cn && mn && !strcmp(cn, "Quaternion") && !strcmp(mn, "INTERNAL_CALL_Inverse")) {
+            g_fb_quat_inverse = tramp; return (void *)fast_icall_quat_inverse;
+        }
+        if (orig_va == 0x1407ECBD0ull && cn && mn && !strcmp(cn, "Quaternion") && !strcmp(mn, "INTERNAL_CALL_Internal_ToEulerRad")) {
+            g_fb_quat_toeuler = tramp; return (void *)fast_icall_quat_toeuler;
+        }
+        if (orig_va == 0x1407EAA30ull && cn && mn && !strcmp(cn, "Quaternion") && !strcmp(mn, "INTERNAL_CALL_Internal_FromEulerRad")) {
+            g_fb_quat_fromeuler = tramp; return (void *)fast_icall_quat_fromeuler;
+        }
+        if (orig_va == 0x1407EC540ull && cn && mn && !strcmp(cn, "Quaternion") && !strcmp(mn, "INTERNAL_CALL_AngleAxis")) {
+            g_fb_quat_angleaxis = tramp; return (void *)fast_icall_quat_angleaxis;
+        }
+        if (orig_va == 0x1407EAAE0ull && cn && mn && !strcmp(cn, "Matrix4x4") && !strcmp(mn, "INTERNAL_CALL_Transpose")) {
+            g_fb_mat_transpose = tramp; return (void *)fast_icall_mat_transpose;
+        }
+        if (orig_va == 0x1407EAB70ull && cn && mn && !strcmp(cn, "Matrix4x4") && !strcmp(mn, "INTERNAL_CALL_TRS")) {
+            g_fb_mat_trs = tramp; return (void *)fast_icall_mat_trs;
+        }
+        if (orig_va == 0x1407EADF0ull && cn && mn && !strcmp(cn, "Mathf") && !strcmp(mn, "ClosestPowerOfTwo")) {
+            g_fb_mathf_closest_pot = tramp; return (void *)fast_icall_mathf_closest_pot;
+        }
+        if (orig_va == 0x1407EAE90ull && cn && mn && !strcmp(cn, "Mathf") && !strcmp(mn, "NextPowerOfTwo")) {
+            g_fb_mathf_next_pot = tramp; return (void *)fast_icall_mathf_next_pot;
+        }
+        if (orig_va == 0x1407EC710ull && cn && mn && !strcmp(cn, "Mathf") && !strcmp(mn, "IsPowerOfTwo")) {
+            g_fb_mathf_is_pot = tramp; return (void *)fast_icall_mathf_is_pot;
         }
         return tramp;
     }

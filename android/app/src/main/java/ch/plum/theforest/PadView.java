@@ -31,6 +31,7 @@ public class PadView extends View {
     private static final float[] OPACITIES = { 0.30f, 0.55f, 0.75f, 1.0f };
     private static final float[] SCALES = { 0.80f, 1.00f, 1.15f, 1.30f };
     private static final float[] SENS_STEPS = { 0.50f, 0.75f, 1.00f, 1.50f, 2.00f };
+    private static final float[] CAS_STEPS = { 0.0f, 0.35f, 0.65f, 0.90f };
 
     private static final class Btn {
         final String id;
@@ -70,7 +71,7 @@ public class PadView extends View {
     private final RectF editDoneBtn = new RectF();
     private final RectF drawerRect = new RectF();
     private final RectF drawerClose = new RectF();
-    private final RectF[] drawerRows = new RectF[7];
+    private final RectF[] drawerRows = new RectF[8];
 
     private final SharedPreferences prefs;
     private boolean shown = !ForestActivity.hasHwPad();
@@ -82,6 +83,7 @@ public class PadView extends View {
     private float touchOpacity = 0.75f;
     private float touchScale = 1.0f;
     private float mouseSens = 1.0f;
+    private float casSharpen = 0.0f;
     private int rumbleMode = 3;
 
     private float lookX, lookY, vcx = -1f, vcy = -1f;
@@ -182,6 +184,7 @@ public class PadView extends View {
         touchOpacity = prefs.getFloat(Launcher.PREF_TOUCH_OPACITY, 0.75f);
         touchScale = prefs.getFloat(Launcher.PREF_TOUCH_SCALE, 1.0f);
         mouseSens = prefs.getFloat(Launcher.PREF_MOUSE_SENS, 1.0f);
+        casSharpen = prefs.getFloat(Launcher.PREF_CAS_SHARPEN, 0.0f);
         rumbleMode = prefs.getInt(Launcher.PREF_RUMBLE, 3);
         showFpsOverlay = prefs.getBoolean(PREF_FPS_OVERLAY, false);
         loadLayout();
@@ -350,6 +353,13 @@ public class PadView extends View {
         return "Pad + Phone";
     }
 
+    private String casLabel() {
+        if (casSharpen < 0.05f) return "Off";
+        if (casSharpen < 0.50f) return "Low (35%)";
+        if (casSharpen < 0.80f) return "Medium (65%)";
+        return "Crisp (90%)";
+    }
+
     @Override protected void onDraw(Canvas cv) {
         /* Top-left live FPS + DXVK pill */
         if (showFpsOverlay) {
@@ -481,6 +491,7 @@ public class PadView extends View {
             String.format(Locale.US, "Touch Opacity:  %d%%", Math.round(touchOpacity * 100f)),
             String.format(Locale.US, "Touch Scale:  %.2f×", touchScale),
             String.format(Locale.US, "Mouse / Look Sens:  %.2f×", mouseSens),
+            "AMD CAS Sharpness:  " + casLabel(),
             "Rumble:  " + rumbleLabel(),
             "FPS Overlay:  " + (showFpsOverlay ? "On" : "Off"),
         };
@@ -537,11 +548,16 @@ public class PadView extends View {
                 try { ForestActivity.nativeSetMouseSens(mouseSens); } catch (Throwable ignored) { }
                 break;
             case 5:
+                casSharpen = nextStep(casSharpen, CAS_STEPS);
+                prefs.edit().putFloat(Launcher.PREF_CAS_SHARPEN, casSharpen).apply();
+                try { ForestActivity.nativeSetCasSharpen(casSharpen); } catch (Throwable ignored) { }
+                break;
+            case 6:
                 rumbleMode = (rumbleMode == 3) ? 1 : (rumbleMode == 1) ? 2 : (rumbleMode == 2) ? 0 : 3;
                 prefs.edit().putInt(Launcher.PREF_RUMBLE, rumbleMode).apply();
                 try { ForestActivity.nativeSetRumbleMode(rumbleMode); } catch (Throwable ignored) { }
                 break;
-            case 6:
+            case 7:
                 showFpsOverlay = !showFpsOverlay;
                 prefs.edit().putBoolean(PREF_FPS_OVERLAY, showFpsOverlay).apply();
                 break;

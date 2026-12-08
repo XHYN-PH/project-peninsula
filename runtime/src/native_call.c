@@ -174,6 +174,7 @@ void hp_wsi_set_screen(uint32_t w, uint32_t h) { if (g_dxvk) g_dxvk->wsi_set_scr
 void hp_wsi_set_hz(uint32_t hz) { if (g_dxvk) g_dxvk->wsi_set_hz(hz); }
 void hp_wsi_pause(int paused, int wait_ms) { if (g_dxvk) g_dxvk->wsi_pause(paused, wait_ms); }
 void hp_dxvk_save_pipeline_cache(void) { if (g_dxvk && g_dxvk->save_pipeline_cache) g_dxvk->save_pipeline_cache(); }
+void hp_dxvk_set_cas(float strength) { if (g_dxvk && g_dxvk->set_cas_sharpen) g_dxvk->set_cas_sharpen(strength); }
 unsigned long hp_present_count(void) { return g_dxvk ? g_dxvk->present_count() : 0; }
 void hp_stutter_add_susp(uint64_t us) { if (g_dxvk && g_dxvk->stutter_add_susp) g_dxvk->stutter_add_susp(us); }
 

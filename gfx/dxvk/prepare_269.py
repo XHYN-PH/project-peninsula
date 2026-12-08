@@ -37,6 +37,71 @@ gen.mkdir(exist_ok=True)
     '#define DXVK_COMPILER "clang"\n#define DXVK_COMPILER_VERSION "ndk"\n'
 )
 
+# 1b. AMD FidelityFX CAS (5-tap Contrast Adaptive Sharpening) in swapchain present shaders
+#     Must be patched BEFORE step 2 compiles GLSL -> SPIR-V headers!
+replace(
+    "src/dxvk/shaders/dxvk_present_common.glsl",
+    """layout(push_constant)
+uniform present_info_t {
+  ivec2 src_offset;
+  ivec2 src_extent;
+  ivec2 dst_offset;
+  ivec2 cursor_offset;
+  ivec2 cursor_extent;
+};""",
+    """layout(push_constant)
+uniform present_info_t {
+  ivec2 src_offset;
+  ivec2 src_extent;
+  ivec2 dst_offset;
+  ivec2 cursor_offset;
+  ivec2 cursor_extent;
+  float cas_sharpness;
+  uint  cas_pad;
+};""",
+)
+replace(
+    "src/dxvk/shaders/dxvk_present_common.glsl",
+    "vec4 sc_rgb_to_output(vec4 color) {",
+    """vec4 apply_cas_269(vec4 center, ivec2 coord) {
+  if (cas_sharpness <= 0.001f)
+    return center;
+  ivec2 lo = src_offset;
+  ivec2 hi = src_offset + src_extent - ivec2(1);
+  vec3 e = center.rgb;
+  vec3 b = input_to_sc_rgb(texelFetch(s_image, clamp(coord + ivec2( 0, -1), lo, hi), 0)).rgb;
+  vec3 d = input_to_sc_rgb(texelFetch(s_image, clamp(coord + ivec2(-1,  0), lo, hi), 0)).rgb;
+  vec3 f = input_to_sc_rgb(texelFetch(s_image, clamp(coord + ivec2( 1,  0), lo, hi), 0)).rgb;
+  vec3 h = input_to_sc_rgb(texelFetch(s_image, clamp(coord + ivec2( 0,  1), lo, hi), 0)).rgb;
+  vec3 mn = min(min(min(d, e), min(f, b)), h);
+  vec3 mx = max(max(max(d, e), max(f, b)), h);
+  vec3 amp = clamp(min(mn, max(vec3(0.0f), 1.0f - mx)) / max(mx, vec3(1e-5f)), 0.0f, 1.0f);
+  amp = sqrt(amp);
+  float peak = -1.0f / mix(8.0f, 5.0f, clamp(cas_sharpness, 0.0f, 1.0f));
+  vec3 w = amp * peak;
+  vec3 rcpW = 1.0f / (1.0f + 4.0f * w);
+  vec3 sharp = (b * w + d * w + f * w + h * w + e) * rcpW;
+  return vec4(max(sharp, vec3(0.0f)), center.a);
+}
+
+
+vec4 sc_rgb_to_output(vec4 color) {""",
+)
+replace(
+    "src/dxvk/shaders/dxvk_present_frag.frag",
+    """  o_color = input_to_sc_rgb(texelFetch(s_image, coord, 0));
+  o_color = composite_image(o_color);""",
+    """  o_color = input_to_sc_rgb(texelFetch(s_image, coord, 0));
+  o_color = apply_cas_269(o_color, coord);
+  o_color = composite_image(o_color);""",
+)
+replace(
+    "src/dxvk/shaders/dxvk_present_frag_blit.frag",
+    """  o_color = composite_image(o_color);""",
+    """  o_color = apply_cas_269(o_color, i_coord);
+  o_color = composite_image(o_color);""",
+)
+
 # 2. Compile built-in GLSL shaders (Vulkan 1.3) to C header arrays
 shader_dirs = ("src/dxvk/shaders", "src/dxvk/hud/shaders", "src/d3d11/shaders")
 n_sh = 0
@@ -486,6 +551,170 @@ replace(
           VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);""",
     """    VkResult vr = vk->vkCreateComputePipelines(vk->device(),
           m_device->hpPipelineCache(), 1, &info, nullptr, &pipeline);""",
+)
+
+# 14. Wire live AMD FidelityFX CAS push constant in DxvkSwapchainBlitter (HP_CAS_SHARPEN + hp_dxvk_cas_set)
+replace(
+    "src/dxvk/dxvk_swapchain_blitter.h",
+    """    struct PushConstants {
+      VkOffset2D srcOffset;
+      VkExtent2D srcExtent;
+      VkOffset2D dstOffset;
+      VkOffset2D cursorOffset;
+      VkExtent2D cursorExtent;
+    };""",
+    """    struct PushConstants {
+      VkOffset2D srcOffset;
+      VkExtent2D srcExtent;
+      VkOffset2D dstOffset;
+      VkOffset2D cursorOffset;
+      VkExtent2D cursorExtent;
+      float      casSharpness;
+      uint32_t   casPad;
+    };""",
+)
+replace(
+    "src/dxvk/dxvk_swapchain_blitter.cpp",
+    '#include "dxvk_swapchain_blitter.h"',
+    """#include "dxvk_swapchain_blitter.h"
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+
+static std::atomic<float> g_hp_cas_sharpness{-1.0f};
+extern "C" void hp_dxvk_cas_set(float s) {
+  g_hp_cas_sharpness.store(std::clamp(s, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+static inline float hp_dxvk_cas_get() {
+  float v = g_hp_cas_sharpness.load(std::memory_order_relaxed);
+  if (v < 0.0f) {
+    const char* e = std::getenv("HP_CAS_SHARPEN");
+    v = (e && *e) ? std::clamp(float(std::atof(e)), 0.0f, 1.0f) : 0.0f;
+    g_hp_cas_sharpness.store(v, std::memory_order_relaxed);
+  }
+  return v;
+}""",
+)
+replace(
+    "src/dxvk/dxvk_swapchain_blitter.cpp",
+    """    args.cursorOffset = m_cursorRect.offset;
+    args.cursorExtent = m_cursorRect.extent;""",
+    """    args.cursorOffset = m_cursorRect.offset;
+    args.cursorExtent = m_cursorRect.extent;
+    args.casSharpness = hp_dxvk_cas_get();
+    args.casPad = 0u;""",
+)
+
+# 15. Optional FP16 (RelaxedPrecision) SPIR-V fragment ALU pass (HP_DXVK_FP16=1)
+replace(
+    "src/dxbc/dxbc_compiler.cpp",
+    '#include "dxbc_compiler.h"',
+    """#include "dxbc_compiler.h"
+#include <cstdlib>
+
+static inline bool hpFp16FragmentEnabled() {
+  static int s_fp16 = -1;
+  if (s_fp16 < 0) {
+    const char* e = std::getenv("HP_DXVK_FP16");
+    s_fp16 = (e && *e && std::atoi(e) != 0) ? 1 : 0;
+  }
+  return s_fp16 != 0;
+}""",
+)
+replace(
+    "src/dxbc/dxbc_compiler.cpp",
+    """        } else {
+          dst.id = m_module.opFMul(typeId, src.at(0).id, src.at(1).id);
+          dst.id = m_module.opFAdd(typeId, dst.id, src.at(2).id);
+        }""",
+    """        } else {
+          uint32_t mulId = m_module.opFMul(typeId, src.at(0).id, src.at(1).id);
+          if (m_programInfo.type() == DxbcProgramType::PixelShader
+           && dst.type.ctype == DxbcScalarType::Float32
+           && !m_precise && hpFp16FragmentEnabled()
+           && ins.dst[0].type != DxbcOperandType::OutputDepth
+           && ins.dst[0].type != DxbcOperandType::OutputDepthGe
+           && ins.dst[0].type != DxbcOperandType::OutputDepthLe)
+            m_module.decorate(mulId, spv::DecorationRelaxedPrecision);
+          dst.id = m_module.opFAdd(typeId, mulId, src.at(2).id);
+        }""",
+)
+replace(
+    "src/dxbc/dxbc_compiler.cpp",
+    """    if (ins.controls.precise() || m_precise)
+      m_module.decorate(dst.id, spv::DecorationNoContraction);""",
+    """    if (ins.controls.precise() || m_precise) {
+      m_module.decorate(dst.id, spv::DecorationNoContraction);
+    } else if (m_programInfo.type() == DxbcProgramType::PixelShader
+            && dst.type.ctype == DxbcScalarType::Float32
+            && ins.op != DxbcOpcode::Mov
+            && ins.dst[0].type != DxbcOperandType::OutputDepth
+            && ins.dst[0].type != DxbcOperandType::OutputDepthGe
+            && ins.dst[0].type != DxbcOperandType::OutputDepthLe
+            && hpFp16FragmentEnabled()) {
+      m_module.decorate(dst.id, spv::DecorationRelaxedPrecision);
+    }""",
+)
+replace(
+    "src/dxbc/dxbc_compiler.cpp",
+    """      // Unconditionally mark as precise since the exact order of operation
+      // matters for some games, even if the instruction itself is not marked
+      // as precise.
+      m_module.decorate(dst.id, spv::DecorationNoContraction);""",
+    """      if (m_programInfo.type() == DxbcProgramType::PixelShader
+       && dst.type.ctype == DxbcScalarType::Float32
+       && !ins.controls.precise() && !m_precise
+       && ins.dst[0].type != DxbcOperandType::OutputDepth
+       && ins.dst[0].type != DxbcOperandType::OutputDepthGe
+       && ins.dst[0].type != DxbcOperandType::OutputDepthLe
+       && hpFp16FragmentEnabled()) {
+        m_module.decorate(dst.id, spv::DecorationRelaxedPrecision);
+      } else {
+        m_module.decorate(dst.id, spv::DecorationNoContraction);
+      }""",
+)
+
+# 16. Android TBDR optimizations in DXVK 2.6.9: disable robustBuffer/ImageAccess bounds overhead
+#     when HP_DXVK_NO_ROBUST != "0" (keeping nullDescriptor=VK_TRUE) & default invariantPosition=false
+replace(
+    "src/dxvk/dxvk_device_info.cpp",
+    "      ENABLE_FEATURE(core.features, robustBufferAccess, true),",
+    "      ENABLE_FEATURE(core.features, robustBufferAccess, false),",
+)
+replace(
+    "src/dxvk/dxvk_device_info.cpp",
+    "      ENABLE_EXT_FEATURE(extRobustness2, robustBufferAccess2, true),",
+    "      ENABLE_EXT_FEATURE(extRobustness2, robustBufferAccess2, false),",
+)
+replace(
+    "src/dxvk/dxvk_device_info.cpp",
+    """    enableFeaturesAndExtensions();
+    enableQueues();""",
+    """    enableFeaturesAndExtensions();
+    {
+      const std::string hpNoRob = env::getEnvVar("HP_DXVK_NO_ROBUST");
+#ifdef __ANDROID__
+      const bool noRobust = hpNoRob.empty() || hpNoRob != "0";
+#else
+      const bool noRobust = !hpNoRob.empty() && hpNoRob != "0";
+#endif
+      if (noRobust) {
+        m_featuresEnabled.core.features.robustBufferAccess = VK_FALSE;
+        m_featuresEnabled.extRobustness2.robustBufferAccess2 = VK_FALSE;
+        m_featuresEnabled.extRobustness2.robustImageAccess2 = VK_FALSE;
+        Logger::info("DXVK-269: robustBuffer/ImageAccess disabled on Android (nullDescriptor kept)");
+      }
+    }
+    enableQueues();""",
+)
+replace(
+    "src/d3d11/d3d11_options.cpp",
+    '    this->invariantPosition     = config.getOption<bool>("d3d11.invariantPosition", true);',
+    '#ifdef __ANDROID__\n'
+    '    this->invariantPosition     = config.getOption<bool>("d3d11.invariantPosition", false);\n'
+    '#else\n'
+    '    this->invariantPosition     = config.getOption<bool>("d3d11.invariantPosition", true);\n'
+    '#endif',
 )
 
 # Record SHA256 of prepare_269.py for incremental builds
