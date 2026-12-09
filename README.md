@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/XHYN-PH/project-peninsula/releases/latest"><img src="https://img.shields.io/badge/Download-v0.2.6-2ea44f?style=for-the-badge" alt="Download v0.2.6" /></a> ·
+  <a href="https://github.com/XHYN-PH/project-peninsula/releases/latest"><strong>Download v0.2.6</strong></a> ·
   <a href="https://discord.gg/C6x8ZXBjvg"><strong>Discord</strong></a> ·
   <a href="https://youtube.com/@xhyn_ph"><strong>YouTube</strong></a>
 </p>
@@ -28,21 +28,13 @@ Project Peninsula brings the PC version of **The Forest** to Android with a laun
 > [!IMPORTANT]
 > The download does not include the game. You need your PC copy of **The Forest** and its files to play.
 
-## Features
-
-| Feature | What you get |
-| --- | --- |
-| **Controls** | On-screen controls, physical controller support and a quick settings drawer. |
-| **Display** | Resolution, frame rate and graphics settings in the launcher. |
-| **Graphics drivers** | Vulkan driver selection, including custom drivers on supported devices. |
-| **Bring your own game** | Import your PC game folder or a ZIP data pack from the launcher. |
-| **Diagnostics** | Access runtime logs to help troubleshoot problems. |
+Play with **touch controls or a controller**, choose your resolution and frame rate, and adjust settings from the launcher or quick settings drawer.
 
 ## Requirements
 
 - An **ARM64 Android device** running **Android 10 or newer**.
 - Vulkan 1.1 or newer for the default renderer. Graphics-driver support varies by device.
-- your PC copy of **The Forest**, including TheForest.exe and the TheForest_Data folder.
+- Your PC copy of **The Forest**, including TheForest.exe and the TheForest_Data folder.
 - Enough free space for the game files and generated caches.
 
 Reports of an overly bright sky and trouble cutting trees are being investigated.
