@@ -38,12 +38,12 @@ Choose your resolution and frame rate in the launcher, then play with **touch co
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/forest-crash-site.png" alt="Searching the crash site" /><br><sub>Searching the crash site</sub></td>
-    <td width="50%"><img src="docs/screenshots/forest-canopy.png" alt="Looking up through the forest" /><br><sub>Looking up through the forest</sub></td>
+    <td width="50%"><img src="docs/screenshots/forest-crash-site.png" alt="Searching the crash site" /><br><sub></sub></td>
+    <td width="50%"><img src="docs/screenshots/forest-canopy.png" alt="Looking up through the forest" /><br><sub></sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/shot_title_odin3.jpg" alt="The Forest main menu" /><br><sub>The Forest main menu</sub></td>
-    <td width="50%"><img src="docs/shot_gameplay_odin3.jpg" alt="Exploring the peninsula" /><br><sub>Exploring the peninsula</sub></td>
+    <td width="50%"><img src="docs/shot_title_odin3.jpg" alt="The Forest main menu" /><br><sub></sub></td>
+    <td width="50%"><img src="docs/shot_gameplay_odin3.jpg" alt="Exploring the peninsula" /><br><sub></sub></td>
   </tr>
 </table>
 
