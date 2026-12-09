@@ -24,28 +24,28 @@
 
 ## Overview
 
-Project Peninsula brings the PC version of **The Forest** to Android with a launcher, touch controls and controller support. It is based on work by [zwaetschge](https://github.com/zwaetschge) and enhanced by XHYN_PH.
-
-*Why Peninsula? A nod to the peninsula where The Forest takes place.*
+After a plane crash, survival begins on a remote peninsula. **Project Peninsula** takes its name from that setting and brings the PC version of **The Forest** to Android with touch controls and controller support. Based on the original Android runtime by [zwaetschge](https://github.com/zwaetschge), enhanced by XHYN_PH.
 
 > [!NOTE]
-> **In development:** You may encounter bugs, crashes, visual issues or incomplete features. Performance varies by device and game scene.
+> **In development:** Single-player gameplay is running, and the port is still in development. Bugs, crashes and visual problems remain; full-game stability and device compatibility are still being worked on.
 
 > [!IMPORTANT]
 > The download does not include the game. You need your PC copy of **The Forest** and its files to play.
 
-Play with **touch controls or a controller**, choose your resolution and frame rate, and adjust settings from the launcher or quick settings drawer.
+Choose your resolution and frame rate in the launcher, then play with **touch controls or a controller**.
 
 ## Screenshots
 
-<p align="center">
-  <img src="docs/screenshots/forest-crash-site.png" width="48%" alt="Exploring the crash site in The Forest" />
-  <img src="docs/screenshots/forest-canopy.png" width="48%" alt="Looking up at the forest canopy" />
-  <img src="docs/screenshots/forest-menu.png" width="48%" alt="The Forest main menu on Android" />
-  <img src="docs/shot_title_odin3.jpg" width="48%" alt="The Forest on Android" />
-  <img src="docs/shot_gameplay_odin3.jpg" width="48%" alt="The Forest on Android" />
-</p>
-
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/forest-crash-site.png" alt="Searching the crash site" /><br><sub>Searching the crash site</sub></td>
+    <td width="50%"><img src="docs/screenshots/forest-canopy.png" alt="Looking up through the forest" /><br><sub>Looking up through the forest</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/shot_title_odin3.jpg" alt="The Forest main menu" /><br><sub>The Forest main menu</sub></td>
+    <td width="50%"><img src="docs/shot_gameplay_odin3.jpg" alt="Exploring the peninsula" /><br><sub>Exploring the peninsula</sub></td>
+  </tr>
+</table>
 
 ## Requirements
 
@@ -69,6 +69,18 @@ Play with **touch controls or a controller**, choose your resolution and frame r
 
 The first launch may take longer while the app prepares code and graphics caches.
 
+Your game folder should look similar to this. **Keep the rest of the game files too**; this shows only the key items:
+
+```text
+The Forest/
+├── TheForest.exe
+└── TheForest_Data/
+    ├── globalgamemanagers
+    ├── Managed/
+    ├── Plugins/
+    └── ...
+```
+
 ## What are JIT and AOT?
 
 Both methods prepare the PC game's code to run on your Android device:
@@ -80,11 +92,11 @@ For the easiest setup, download the **Lazy JIT APK** and import your own game fi
 
 ## Known issues
 
-- **Overly bright sky and lighting** have been reported; the cause is being investigated. [Track issue #1](https://github.com/XHYN-PH/project-peninsula/issues/1).
-- **Trees may not register axe hits or fall**; the cause is being investigated. [Track issue #2](https://github.com/XHYN-PH/project-peninsula/issues/2).
-- **Sound event errors** appeared in a recent session after menu transitions; their effect and cause need further testing.
+- **Reported ·** [Overly bright sky and lighting](https://github.com/XHYN-PH/project-peninsula/issues/1).
+- **Reported ·** [Axe hits may not cut down trees](https://github.com/XHYN-PH/project-peninsula/issues/2).
+- **Investigating ·** Sound event errors appeared in one session after menu transitions; their cause and effect need more testing.
 
-These projects are in development. Fixes and refinements are planned for future updates; progress depends on reproducing and diagnosing each issue.
+Fixes and refinements are planned for future updates; progress depends on reproducing and diagnosing each issue.
 
 ## Report a problem
 
