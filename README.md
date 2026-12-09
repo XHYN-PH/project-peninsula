@@ -51,6 +51,9 @@ The first launch may take longer while the app prepares code and graphics caches
 ## Screenshots
 
 <p align="center">
+  <img src="docs/screenshots/forest-crash-site.png" width="48%" alt="Exploring the crash site in The Forest" />
+  <img src="docs/screenshots/forest-canopy.png" width="48%" alt="Looking up at the forest canopy" />
+  <img src="docs/screenshots/forest-menu.png" width="48%" alt="The Forest main menu on Android" />
   <img src="docs/shot_title_odin3.jpg" width="48%" alt="The Forest on Android" />
   <img src="docs/shot_gameplay_odin3.jpg" width="48%" alt="The Forest on Android" />
 </p>
