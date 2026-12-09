@@ -44,11 +44,12 @@ Play with **touch controls or a controller**, choose your resolution and frame r
 > [!WARNING]
 > **Non-Adreno GPUs:** Most testing so far has been on Adreno devices. Mali, Immortalis, Xclipse and other GPUs have limited testing and may not run the game correctly—or at all. Expect possible graphical problems, crashes or low performance. Turnip drivers are for supported Adreno devices.
 
-Reports of an overly bright sky and trouble cutting trees are being investigated.
+> [!WARNING]
+> **Device warming:** The game can make your device warm up quickly, especially during long sessions or at higher settings. Performance can drop as the device heats up.
 
 ## Get started
 
-1. Open **[Download](https://github.com/XHYN-PH/project-peninsula/releases/latest)** and install `ProjectPeninsula-Android-Lazy-0.2.6.apk`.
+1. Open **[Download](https://github.com/XHYN-PH/project-peninsula/releases/latest)** and install the latest **Lazy JIT APK**.
 2. Copy your PC game files to your device, or prepare them as a ZIP file.
 3. Open the app and choose **Choose Folder** or **Choose Data Pack (ZIP)**. Select the folder or ZIP containing TheForest.exe and the TheForest_Data folder.
 4. Wait for the import to finish, adjust settings if needed, and tap **Play**.
@@ -74,9 +75,54 @@ For the easiest setup, download the **Lazy JIT APK** and import your own game fi
   <img src="docs/shot_gameplay_odin3.jpg" width="48%" alt="The Forest on Android" />
 </p>
 
-## Help
+## Known issues
 
-If the game does not start, check that the selected folder contains the files listed above and that your device has enough free storage. For graphical problems, try the other renderer or adjust the graphics options. You can share the app's runtime log when asking for help in Discord.
+- **Overly bright sky and lighting** have been reported; the cause is being investigated.
+- **Trees may not register axe hits or fall**; the cause is being investigated.
+- **Sound event errors** appeared in a recent session after menu transitions; their effect and cause need further testing.
+
+These projects are in development. Fixes and refinements are planned for future updates; progress depends on reproducing and diagnosing each issue.
+
+## Frequently asked questions
+
+<details>
+<summary><strong>Where do I get the game files?</strong></summary>
+
+Use your own PC installation of the game. The APK does not include the game files. For the required files and version, see **Requirements** above.
+
+</details>
+
+<details>
+<summary><strong>Why is the first launch or a new area slow?</strong></summary>
+
+The Lazy JIT APK prepares game code and graphics as needed and stores caches for later. New content can still cause pauses while it is prepared; performance varies by device.
+
+</details>
+
+<details>
+<summary><strong>Which graphics driver should I use?</strong></summary>
+
+Start with the launcher's default or automatic selection. On supported Adreno devices, a compatible custom Turnip driver is another option. Turnip is not a driver for Mali, Immortalis or Xclipse GPUs; those devices use their own compatible Vulkan driver and have limited testing.
+
+</details>
+
+<details>
+<summary><strong>Will my saves stay when I update?</strong></summary>
+
+A normal in-place update can retain app data when Android accepts the update with the same package and signing certificate. Back up your saves before reinstalling, switching builds or deleting the app. Uninstalling may remove app data.
+
+</details>
+
+## Report a problem
+
+**No log, no fix:** without a log, we may not have enough information to reproduce or diagnose the problem. Please send a useful report with your log instead of only saying that the game is broken.
+
+1. Reproduce the issue and note what you were doing.
+2. After reproducing the problem, return to the launcher, open **View Runtime Log**, and tap **Copy**. Paste the log into a text file or a message. The viewer shows the recent portion of the log; if possible, also attach the full `runtime.log` from the app's `user` folder.
+3. Include your **device model, GPU, Android version, app version, selected driver and renderer**, plus what happened and how to reproduce it. A screenshot or video helps with visual issues.
+4. Send the report in [Discord](https://discord.gg/C6x8ZXBjvg) or open a [GitHub issue](https://github.com/XHYN-PH/project-peninsula/issues). Remove any personal information from logs before sharing.
+
+If no log was created, say that in the report and include the steps and device details so we can investigate the logging problem too.
 
 <details>
 <summary><strong>Developer information and building from source</strong></summary>
