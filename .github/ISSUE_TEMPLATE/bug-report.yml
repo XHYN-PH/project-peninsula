@@ -1,0 +1,70 @@
+name: Bug report
+description: Help us reproduce and investigate a problem.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Please include a log when possible: it helps us investigate.
+        Remove personal information from logs before sharing. If no log was created, tell us below.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do before the problem appeared? Include the scene or location.
+      placeholder: |
+        1. Start the game
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App version and build
+      description: Include the version and whether you use the public Lazy APK or a self-built AOT APK.
+      placeholder: "For example: v0.3.5, Lazy JIT"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version
+      placeholder: "For example: device model and Android version"
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      description: Name the GPU and the selected driver, including its version if known.
+      placeholder: "For example: Adreno 740, system driver or Turnip version"
+    validations:
+      required: true
+  - type: input
+    id: renderer
+    attributes:
+      label: Renderer and settings
+      description: Include DXVK version, resolution and any relevant graphics settings if known.
+  - type: input
+    id: game_version
+    attributes:
+      label: PC game version and branch
+      description: Include any mods or changes to the game files, if applicable.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Runtime log
+      description: Attach the exported log or paste a relevant excerpt. If no log was created, tell us what happened when you tried to get one.
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots, video, or other details
+      description: Attach screenshots or a video if they help show the problem.

@@ -78,8 +78,8 @@ For the easiest setup, download the **Lazy JIT APK** and import your own game fi
 
 ## Known issues
 
-- **Overly bright sky and lighting** have been reported; the cause is being investigated.
-- **Trees may not register axe hits or fall**; the cause is being investigated.
+- **Overly bright sky and lighting** have been reported; the cause is being investigated. [Track issue #1](https://github.com/XHYN-PH/project-peninsula/issues/1).
+- **Trees may not register axe hits or fall**; the cause is being investigated. [Track issue #2](https://github.com/XHYN-PH/project-peninsula/issues/2).
 - **Sound event errors** appeared in a recent session after menu transitions; their effect and cause need further testing.
 
 These projects are in development. Fixes and refinements are planned for future updates; progress depends on reproducing and diagnosing each issue.
