@@ -34,6 +34,17 @@ Project Peninsula brings the PC version of **The Forest** to Android with a laun
 
 Play with **touch controls or a controller**, choose your resolution and frame rate, and adjust settings from the launcher or quick settings drawer.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/forest-crash-site.png" width="48%" alt="Exploring the crash site in The Forest" />
+  <img src="docs/screenshots/forest-canopy.png" width="48%" alt="Looking up at the forest canopy" />
+  <img src="docs/screenshots/forest-menu.png" width="48%" alt="The Forest main menu on Android" />
+  <img src="docs/shot_title_odin3.jpg" width="48%" alt="The Forest on Android" />
+  <img src="docs/shot_gameplay_odin3.jpg" width="48%" alt="The Forest on Android" />
+</p>
+
+
 ## Requirements
 
 - An **ARM64 Android device** running **Android 10 or newer**.
@@ -65,16 +76,6 @@ Both methods prepare the PC game's code to run on your Android device:
 
 For the easiest setup, download the **Lazy JIT APK** and import your own game files.
 
-## Screenshots
-
-<p align="center">
-  <img src="docs/screenshots/forest-crash-site.png" width="48%" alt="Exploring the crash site in The Forest" />
-  <img src="docs/screenshots/forest-canopy.png" width="48%" alt="Looking up at the forest canopy" />
-  <img src="docs/screenshots/forest-menu.png" width="48%" alt="The Forest main menu on Android" />
-  <img src="docs/shot_title_odin3.jpg" width="48%" alt="The Forest on Android" />
-  <img src="docs/shot_gameplay_odin3.jpg" width="48%" alt="The Forest on Android" />
-</p>
-
 ## Known issues
 
 - **Overly bright sky and lighting** have been reported; the cause is being investigated.
@@ -82,36 +83,6 @@ For the easiest setup, download the **Lazy JIT APK** and import your own game fi
 - **Sound event errors** appeared in a recent session after menu transitions; their effect and cause need further testing.
 
 These projects are in development. Fixes and refinements are planned for future updates; progress depends on reproducing and diagnosing each issue.
-
-## Frequently asked questions
-
-<details>
-<summary><strong>Where do I get the game files?</strong></summary>
-
-Use your own PC installation of the game. The APK does not include the game files. For the required files and version, see **Requirements** above.
-
-</details>
-
-<details>
-<summary><strong>Why is the first launch or a new area slow?</strong></summary>
-
-The Lazy JIT APK prepares game code and graphics as needed and stores caches for later. New content can still cause pauses while it is prepared; performance varies by device.
-
-</details>
-
-<details>
-<summary><strong>Which graphics driver should I use?</strong></summary>
-
-Start with the launcher's default or automatic selection. On supported Adreno devices, a compatible custom Turnip driver is another option. Turnip is not a driver for Mali, Immortalis or Xclipse GPUs; those devices use their own compatible Vulkan driver and have limited testing.
-
-</details>
-
-<details>
-<summary><strong>Will my saves stay when I update?</strong></summary>
-
-A normal in-place update can retain app data when Android accepts the update with the same package and signing certificate. Back up your saves before reinstalling, switching builds or deleting the app. Uninstalling may remove app data.
-
-</details>
 
 ## Report a problem
 
