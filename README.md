@@ -83,21 +83,22 @@ The Forest/
 
 ## How it works
 
-Your PC game files run through a custom Android runtime. The main paths look like this:
+Your PC game is adapted to run on Android in three parts:
 
-```text
-Your PC game
-├── Game code (x86-64)
-│   └── Recompiled to ARM64 (JIT or AOT) → Android CPU
-├── Windows API calls
-│   └── Compatibility runtime → Android services
-└── Direct3D 11 graphics
-    └── DXVK → Vulkan → Android GPU
+```mermaid
+flowchart LR
+    Game["Your PC game"] --> Code["Game code"]
+    Game --> Windows["Windows functions"]
+    Game --> Graphics["Game graphics<br/>(Direct3D 11)"]
+
+    Code --> Recompile["Recompiled for ARM64"] --> CPU["Android CPU"]
+    Windows --> Runtime["Compatibility runtime"] --> Android["Android services"]
+    Graphics --> DXVK["DXVK"] --> Vulkan["Vulkan / Android GPU"]
 ```
 
-**DXVK handles the graphics translation** from Direct3D 11 to Vulkan. It does not run Windows. The runtime provides the Windows functions the game needs without starting a complete Windows operating system.
+**DXVK translates the graphics** so the game can draw using Vulkan. The compatibility runtime supplies the Windows functions the game needs; it does not start a complete Windows operating system.
 
-The Lazy JIT build translates x86-64 CPU instructions as needed, which is a form of CPU emulation. AOT prepares code ahead of time; some builds can still use JIT for code that was not prepared. Both approaches execute the resulting ARM64 code on the device.
+The downloadable JIT build translates PC CPU instructions as needed, which is a form of CPU emulation. AOT prepares code ahead of time; some builds may still use JIT for code that was not prepared.
 
 ## What are JIT and AOT?
 
