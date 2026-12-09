@@ -26,6 +26,8 @@
 
 Project Peninsula brings the PC version of **The Forest** to Android with a launcher, touch controls and controller support. It is based on work by [zwaetschge](https://github.com/zwaetschge) and enhanced by XHYN_PH.
 
+*Why Peninsula? A nod to the peninsula where The Forest takes place.*
+
 > [!NOTE]
 > **In development:** You may encounter bugs, crashes, visual issues or incomplete features. Performance varies by device and game scene.
 
